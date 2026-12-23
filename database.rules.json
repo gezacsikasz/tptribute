@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "presence": {
+      "$room": {
+        ".read": "auth != null",
+        "$tab": { ".write": "auth != null" }
+      }
+    }
+  }
+}

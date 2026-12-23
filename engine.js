@@ -1,0 +1,336 @@
+// Taipan – spelmotor v0.1. Ren logik utan grafik. Fungerar i webbläsare och Node.
+(function (root) {
+'use strict';
+
+// ---------- slump med frö (samma frö ger samma spel, så loggen kan spelas upp igen) ----------
+function rng(seed) {
+  let a = seed >>> 0;
+  const next = () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  return { next, range: (lo, hi) => lo + (hi - lo) * next(), chance: p => next() < p, int: (lo, hi) => lo + Math.floor(next() * (hi - lo + 1)), pick: arr => arr[Math.floor(next() * arr.length)], state: () => a, setState: s => { a = s; } };
+}
+
+// ---------- data ----------
+const GOODS = [ // taels per kista, ungefärligt medelpris
+  { id: 'te', name: 'Tea', base: 14 },
+  { id: 'peppar', name: 'Pepper', base: 30 },
+  { id: 'vapen', name: 'Arms', base: 42 },
+  { id: 'koppar', name: 'Copper', base: 48 },
+  { id: 'kanel', name: 'Cinnamon', base: 65 },
+  { id: 'muskot', name: 'Nutmeg', base: 120 },
+  { id: 'siden', name: 'Silk', base: 160 },
+  { id: 'opium', name: 'Opium', base: 520 }
+];
+const G = Object.fromEntries(GOODS.map(g => [g.id, g]));
+
+// faktor < 1: varan produceras här och är billig. faktor > 1: den efterfrågas och är dyr.
+const PORTS = [
+  { id: 'kanton', name: 'Canton', lon: 113.3, lat: 23.1, sea: 'skj', f: { te: .55, siden: .65, opium: 1.7, peppar: 1.25, muskot: 1.3, kanel: 1.25, vapen: 1.2 }, home: true },
+  { id: 'macao', name: 'Macao', lon: 113.5, lat: 22.2, sea: 'skj', f: { opium: 1.45, vapen: .85, te: .8 } },
+  { id: 'amoy', name: 'Amoy', lon: 118.1, lat: 24.5, sea: 'skj', f: { te: .5, siden: .85, peppar: 1.3 } },
+  { id: 'ningbo', name: 'Ningbo', lon: 121.6, lat: 29.9, sea: 'okj', f: { siden: .55, te: .75, koppar: 1.35, kanel: 1.3 } },
+  { id: 'nagasaki', name: 'Nagasaki', lon: 129.9, lat: 32.7, sea: 'okj', f: { koppar: .5, siden: 1.55, te: 1.3, muskot: 1.35, opium: .9 } },
+  { id: 'manila', name: 'Manila', lon: 121.0, lat: 14.6, sea: 'skj', f: { vapen: .85, siden: 1.45, koppar: 1.3, te: 1.35, kanel: 1.2 } },
+  { id: 'malacka', name: 'Malacca', lon: 102.2, lat: 2.2, sea: 'mal', f: { peppar: .8, vapen: 1.25, opium: 1.3, te: 1.3 } },
+  { id: 'batavia', name: 'Batavia', lon: 106.8, lat: -6.1, sea: 'jav', f: { peppar: .7, muskot: .8, te: 1.45, opium: 1.35, siden: 1.3 } },
+  { id: 'banda', name: 'Banda', lon: 129.9, lat: -4.5, sea: 'jav', f: { muskot: .4, vapen: 1.5, te: 1.4, koppar: 1.3 } },
+  { id: 'colombo', name: 'Colombo', lon: 79.9, lat: 6.9, sea: 'ind', f: { kanel: .4, peppar: .9, koppar: 1.3, siden: 1.3 } },
+  { id: 'calicut', name: 'Calicut', lon: 75.8, lat: 11.3, sea: 'ind', f: { peppar: .5, kanel: .8, koppar: 1.35, te: 1.3 } },
+  { id: 'calcutta', name: 'Calcutta', lon: 88.4, lat: 22.6, sea: 'ind', f: { opium: .45, siden: 1.3, te: 1.45, muskot: 1.3, koppar: 1.2 } },
+  { id: 'jingdezhen', name: 'Jingdezhen', lon: 117.2, lat: 29.3, sea: 'flod', inland: true, f: { te: .6, siden: .6, peppar: 1.35, muskot: 1.4, opium: 1.6 } }
+];
+const P = Object.fromEntries(PORTS.map(p => [p.id, p]));
+
+const SHIPS = [
+  { id: 'djonk', name: 'Junk', cargo: 20, guns: 1, maxGuns: 3, speed: 1.0, price: 0, river: true },
+  { id: 'lorcha', name: 'Lorcha', cargo: 60, guns: 3, maxGuns: 6, speed: 0.7, price: 4000, river: true },
+  { id: 'brigg', name: 'Brig', cargo: 120, guns: 6, maxGuns: 10, speed: 0.85, price: 12000, river: false },
+  { id: 'ostindiefarare', name: 'East Indiaman', cargo: 250, guns: 12, maxGuns: 18, speed: 1.0, price: 32000, river: false }
+];
+const S = Object.fromEntries(SHIPS.map(s => [s.id, s]));
+
+const CFG = {
+  goalKg: 100,
+  goldPrice: [250, 400],        // taels per kg i Kanton
+  gunPrice: 450, gunSpace: 5,   // en kanon tar plats för 5 kistor
+  repairPerPct: 12,             // taels per procent skrov
+  tradeIn: 0.5,                 // gamla skeppet tas i byte för halva priset
+  spread: 0.5,                 // hur stora skillnaderna mellan hamnar är (1 = som i tabellen)
+  priceSwing: [0.8, 1.25],      // slumpad svängning per besök
+  shock: 1 / 9,                 // prischock vid anlöpning (originalets 1 på 9)
+  kmPerMonth: 2000,             // djonkens fart
+  pirates: { skj: .14, okj: .10, mal: .16, jav: .12, ind: .08, flod: .03 },
+  liYuen: { skj: .10, okj: .05 },   // bara i kinesiska vatten
+  storm: .07,
+  tribute: 1200, tributeMonths: 6
+};
+
+// ---------- hjälp ----------
+function km(a, b) { const R = 6371, r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r; const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)) * 1.35; } // 1.35: man seglar inte fågelvägen
+function travelMonths(from, to, shipId) {
+  if (P[to].inland || P[from].inland) { const other = P[to].inland ? from : to; return other === 'kanton' ? 2 : 2 + travelMonths(other, 'kanton', shipId); } // via Kanton, floden och passet
+  return Math.max(1, Math.round(km(P[from], P[to]) * S[shipId].speed / CFG.kmPerMonth));
+}
+function canReach(port, shipId) { return !P[port].inland || S[shipId].river; }
+function cargoUsed(pl) { return Object.values(pl.hold).reduce((a, b) => a + b, 0) + pl.guns * CFG.gunSpace; }
+function cargoFree(pl) { return S[pl.ship].cargo - cargoUsed(pl); }
+function factor(port, good) { const f = P[port].f[good] || 1; return 1 + (f - 1) * CFG.spread; }
+
+// ---------- spelets tillstånd ----------
+function newGame({ seed = 1, players = [], goalKg = CFG.goalKg, startCash = 800 } = {}) {
+  const r = rng(seed);
+  const game = {
+    v: 1, seed, month: 0, goalKg, rngState: r.state(), log: [], winner: null,
+    players: players.map((p, i) => ({ id: p.id || 'p' + i, name: p.name || 'Player ' + (i + 1), cash: p.cash ?? startCash, gold: 0, ship: 'djonk', guns: 1, hull: 100, hold: {}, port: 'kanton', dest: null, eta: 0, tributeUntil: -1, stats: { sunk: 0, fled: 0, robbed: 0, bestDeal: 0, trades: 0 } })),
+    prices: {}
+  };
+  for (const p of PORTS) game.prices[p.id] = rollPrices(r, p.id, game, null);
+  game.rngState = r.state();
+  return game;
+}
+
+function rollPrices(r, port, game, who) {
+  const out = {};
+  for (const g of GOODS) {
+    let price = g.base * factor(port, g.id) * r.range(...CFG.priceSwing);
+    out[g.id] = Math.max(1, Math.round(price));
+  }
+  if (r.chance(CFG.shock)) {
+    const g = r.pick(GOODS), up = r.chance(.5);
+    out[g.id] = Math.max(1, Math.round(out[g.id] * (up ? r.range(2.5, 4) : r.range(.2, .4))));
+    if (game) log(game, who, 'shock', { port, good: g.id, up, price: out[g.id] }, CFG.shock, true, `${up ? 'Price surge' : 'Price crash'} for ${G[g.id].name.toLowerCase()} in ${P[port].name}`);
+  }
+  return out;
+}
+
+function log(game, who, kind, data, chance, happened, text) {
+  game.log.push({ m: game.month, who, kind, at: data.port || data.at || null, chance, ok: happened, text, data });
+}
+
+// ---------- handlingar i hamn ----------
+function buy(game, pid, good, qty) {
+  const pl = game.players.find(p => p.id === pid), price = dealPrice(game, pl, good);
+  qty = Math.min(qty, cargoFree(pl), Math.floor(pl.cash / price));
+  if (qty <= 0) return 0;
+  pl.cash -= qty * price; pl.hold[good] = (pl.hold[good] || 0) + qty; pl.paid = pl.paid || {}; pl.paid[good] = ((pl.paid[good] || 0) + qty * price);
+  pl.stats.trades++;
+  const ci = (pl.cards || []).findIndex(c => c.port === pl.port && c.good === good); if (ci >= 0) pl.cards.splice(ci, 1); // the deal is used up
+  return qty;
+}
+function sell(game, pid, good, qty) {
+  const pl = game.players.find(p => p.id === pid), price = game.prices[pl.port][good];
+  qty = Math.min(qty ?? Infinity, pl.hold[good] || 0);
+  if (qty <= 0) return 0;
+  pl.cash += qty * price;
+  const have = pl.hold[good], cost = pl.paid && pl.paid[good] ? pl.paid[good] * qty / have : 0;
+  pl.stats.bestDeal = Math.max(pl.stats.bestDeal, Math.round(qty * price - cost));
+  if (pl.paid && pl.paid[good]) pl.paid[good] -= cost;
+  pl.hold[good] -= qty; if (!pl.hold[good]) delete pl.hold[good];
+  pl.stats.trades++;
+  return qty;
+}
+function buyGold(game, pid, kg) {
+  const pl = game.players.find(p => p.id === pid); if (pl.port !== 'kanton') return 0;
+  const price = game.goldPriceNow || (game.goldPriceNow = Math.round((CFG.goldPrice[0] + CFG.goldPrice[1]) / 2));
+  kg = Math.min(kg, Math.floor(pl.cash / price)); if (kg <= 0) return 0;
+  pl.cash -= kg * price; pl.gold += kg;
+  if (pl.gold >= game.goalKg && !game.winner) game.winner = pl.id;
+  return kg;
+}
+// the shipyard: every port repairs and sells guns, but far from Canton it costs more
+const YARD = { kanton: 1, macao: 1.1, amoy: 1.2, ningbo: 1.25, manila: 1.3, nagasaki: 1.4, malacka: 1.35, batavia: 1.3, calcutta: 1.3, colombo: 1.45, calicut: 1.5, banda: 1.7, jingdezhen: 1.6 };
+const yard = port => YARD[port] || 1.4;
+const repairCost = port => Math.round(CFG.repairPerPct * yard(port));
+const gunCost = port => Math.round(CFG.gunPrice * yard(port) / 10) * 10;
+function repair(game, pid) { const pl = game.players.find(p => p.id === pid); const c = repairCost(pl.port), need = 100 - pl.hull, pct = Math.min(need, Math.floor(pl.cash / c)); pl.cash -= pct * c; pl.hull += pct; return pct; }
+function buyGun(game, pid) { const pl = game.players.find(p => p.id === pid), c = gunCost(pl.port); if (pl.cash < c || pl.guns >= S[pl.ship].maxGuns || cargoFree(pl) < CFG.gunSpace) return false; pl.cash -= c; pl.guns++; return true; }
+// the tavern: information is paid for at once; an insider deal is a card kept until used
+function payTavern(game, pid, cost, card, note) {
+  const pl = game.players.find(p => p.id === pid); if (pl.cash < cost) return false;
+  pl.cash -= cost; pl.notes = pl.notes || []; pl.cards = pl.cards || [];
+  if (card) pl.cards.push(card);
+  if (note) { pl.notes.push({ m: game.month, port: pl.port, ...note }); if (pl.notes.length > 12) pl.notes.shift(); }
+  return true;
+}
+function dealPrice(game, pl, good) { const price = game.prices[pl.port][good], c = (pl.cards || []).find(c => c.port === pl.port && c.good === good); return c ? Math.max(1, Math.round(price * c.factor)) : price; }
+function buyShip(game, pid, ship) {
+  const pl = game.players.find(p => p.id === pid), cost = S[ship].price - Math.round(S[pl.ship].price * CFG.tradeIn);
+  if (pl.cash < cost || cargoUsed(pl) - pl.guns * CFG.gunSpace > S[ship].cargo) return false;
+  pl.cash -= cost; pl.ship = ship; pl.hull = 100; pl.guns = Math.max(pl.guns, S[ship].guns); return true;
+}
+function payTribute(game, pid) { const pl = game.players.find(p => p.id === pid); if (pl.cash < CFG.tribute) return false; pl.cash -= CFG.tribute; pl.tributeUntil = game.month + CFG.tributeMonths; return true; }
+
+// ---------- resa och strid ----------
+function setSail(game, pid, dest) { const pl = game.players.find(p => p.id === pid); if (!canReach(dest, pl.ship) || dest === pl.port) return false; pl.from = pl.port; pl.left = game.month; pl.dest = dest; pl.eta = game.month + travelMonths(pl.port, dest, pl.ship); return true; }
+
+
+// ---------- work in port: something to do for those who stay ----------
+const JOBS = [
+  { id: 'lighter', tier: 0, name: 'Carry cargo on the lighters', pay: [40, 70], p: .95, fail: 'The lighter tipped over. No pay this month.' },
+  { id: 'nets', tier: 0, name: 'Mend nets with the fishermen', pay: [30, 60], p: .97, fail: 'The fishermen paid you in fish.' },
+  { id: 'ledger', tier: 0, name: 'Keep the ledger for a warehouse', pay: [45, 75], p: .92, fail: 'The warehouse owner skipped town. No pay.' },
+  { id: 'interpret', tier: 1, name: 'Interpret for a supercargo', pay: [90, 160], p: .75, fail: 'He found a cheaper interpreter. No pay.', bonus: 'gossip' },
+  { id: 'escort', tier: 1, name: 'Escort a merchant boat along the coast', pay: [160, 280], p: .7, fail: 'Bandits on the shore. Hull −10%, no pay.', hull: 10 },
+  { id: 'cards', tier: 1, name: 'Play cards with the ship captains', pay: [80, 240], p: .55, fail: 'Lost at cards: −80 taels.', fine: 80 },
+  { id: 'smuggle', tier: 2, name: 'Smuggle silver past the customs boat', pay: [450, 900], p: .45, fail: 'Caught by the customs boat! Fined 150 taels.', fine: 150, opts: [{ id: 'bribe', label: 'Bribe the customs man', cost: 60, p: .7 }, { id: 'row', label: 'Row for your life', cost: 0, p: .45 }] },
+  { id: 'opium', tier: 2, name: 'Run a chest of opium ashore at night', pay: [380, 750], p: .5, fail: 'The chest was seized. Fined 200 taels.', fine: 200 },
+  { id: 'salvage', tier: 2, name: 'Dive on a wreck outside the harbour', pay: [220, 650], p: .55, fail: 'Nothing but sand and a bad cut. The doctor took 60 taels.', fine: 60 }
+];
+const JOB = Object.fromEntries(JOBS.map(j => [j.id, j]));
+function jobsFor(game, pid) { // three offers this month: one safe, one middling, one risky
+  const pl = game.players.find(p => p.id === pid); let h = (game.seed ^ (game.month * 7919)) >>> 0; for (const c of pid + pl.port) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  const r = rng(h); return [0, 1, 2].map(t => r.pick(JOBS.filter(j => j.tier === t)));
+}
+function work(game, pid, jobId, optId) {
+  const pl = game.players.find(p => p.id === pid), j = JOB[jobId]; if (!j) return;
+  const r = rng(0); r.setState(game.rngState);
+  const opt = j.opts && j.opts.find(o => o.id === optId), p = opt ? opt.p : j.p;
+  if (opt && opt.cost) pl.cash = Math.max(0, pl.cash - opt.cost);
+  const ok = r.chance(p);
+  if (ok) { const pay = r.int(j.pay[0], j.pay[1]); pl.cash += pay; log(game, pid, 'job', { at: pl.port, job: j.id }, p, true, `${j.name}${opt ? ' (' + opt.label.toLowerCase() + ')' : ''}: earned ${pay} taels`);
+    if (j.bonus === 'gossip') { const port = r.pick(PORTS.filter(x => x.id !== pl.port)), g = r.pick(GOODS); payTavern(game, pid, 0, null, { text: `Overheard while interpreting: ${g.name.toLowerCase()} fetches about ${game.prices[port.id][g.id]} taels in ${port.name}.`, kind: 'hearsay' }); } }
+  else { if (j.fine) pl.cash = Math.max(0, pl.cash - j.fine); if (j.hull) pl.hull = Math.max(10, pl.hull - j.hull); log(game, pid, 'job', { at: pl.port, job: j.id }, p, false, `${j.name}: ${j.fail}`); }
+  game.rngState = r.state();
+}
+
+
+// ---------- qualification: everyone starts at the bottom, in Canton ----------
+const QUAL = [
+  { id: 'harbour', name: 'The anchorage at Whampoa', sub: 'The great ships anchor here. Everything bound for Canton goes up by lighter.', jobs: [
+    { id: 'carry', tier: 0, name: 'Carry cargo on a lighter', pay: [40, 70], p: .95, fail: 'The lighter capsized. You swam ashore with nothing.' },
+    { id: 'interpret', tier: 1, name: 'Interpret for a supercargo', pay: [90, 160], p: .75, fail: 'He found a cheaper interpreter.', bonus: 'gossip' },
+    { id: 'silver', tier: 2, name: 'Smuggle silver past the Hoppo', pay: [300, 600], p: .45, fail: 'The Hoppo’s men caught you. Half your savings went in fines.', lose: .5, opts: [{ id: 'bribe', label: 'Bribe the customs man', cost: 60, p: .7 }, { id: 'row', label: 'Row for your life', cost: 0, p: .45 }] } ] },
+  { id: 'city', name: 'The Thirteen Factories', sub: 'Flags of every nation along the waterfront. Behind them, Hog Lane never sleeps.', jobs: [
+    { id: 'clerk', tier: 0, name: 'Copy letters for a Danish factor', pay: [50, 80], p: .95, fail: 'Ink everywhere. He would not pay.' },
+    { id: 'tea', tier: 1, name: 'Taste tea for an English buyer', pay: [100, 180], p: .7, fail: 'You praised a chest of floor sweepings. Dismissed.' },
+    { id: 'dice', tier: 2, name: 'Run the dice table in Hog Lane', pay: [200, 520], p: .5, fail: 'A sailor accused you of loaded dice. You lost a third of your savings.', lose: .34, opts: [{ id: 'fair', label: 'Play it fair', cost: 0, p: .5 }, { id: 'loaded', label: 'Use loaded dice', cost: 0, p: .65 }] } ] },
+  { id: 'river', name: 'The Bocca Tigris', sub: 'The Tiger’s Mouth, where the river meets the sea. The forts watch every boat.', jobs: [
+    { id: 'pilot', tier: 0, name: 'Guide a pilot boat through the shallows', pay: [45, 75], p: .93, fail: 'Stuck on a sandbank all night. No pay.' },
+    { id: 'rescue', tier: 1, name: 'Salvage cargo from a wreck', pay: [80, 220], p: .65, fail: 'The wreck held nothing but crabs.' },
+    { id: 'pirates', tier: 2, name: 'Sail with a pirate captain for one night', pay: [450, 1000], p: .4, fail: 'The war junks came. You lost half your savings escaping.', lose: .5 } ] },
+  { id: 'honam', name: 'Honam Island', sub: 'Across the river: temples, warehouses and the hongs of the great merchants.', jobs: [
+    { id: 'porter', tier: 0, name: 'Carry porcelain for a hong merchant', pay: [40, 70], p: .95, fail: 'You dropped a vase. Your pay went to the shards.' },
+    { id: 'monk', tier: 1, name: 'Keep the temple accounts', pay: [90, 150], p: .8, fail: 'The abbot found a mistake. No pay.', bonus: 'gossip' },
+    { id: 'forge', tier: 2, name: 'Forge a Company chop on a cargo pass', pay: [250, 550], p: .45, fail: 'The seal was wrong. You paid half your savings to stay out of jail.', lose: .5 } ] },
+  { id: 'hoglane', name: 'Hog Lane at night', sub: 'Grog shops, card tables and men who sell anything.', jobs: [
+    { id: 'pour', tier: 0, name: 'Pour grog behind the bar', pay: [35, 65], p: .97, fail: 'The owner kept your pay for broken cups.' },
+    { id: 'collect', tier: 1, name: 'Collect a debt for a moneylender', pay: [100, 200], p: .65, fail: 'The debtor had bigger friends than you.' },
+    { id: 'cards', tier: 2, name: 'Sit down at the captains’ card table', pay: [200, 600], p: .45, fail: 'You lost a third of your savings.', lose: .34 } ] }
+];
+const QUAL_ORDER = { 3: ['harbour', 'city', 'river'], 5: ['harbour', 'city', 'honam', 'hoglane', 'river'] };
+const QBASE = 400; // what everyone gets with their junk; the savings come on top
+function startQual(game, rounds) {
+  game.qual = { round: 0, rounds, places: QUAL_ORDER[rounds] || QUAL_ORDER[3], last: null, history: [] };
+  for (const pl of game.players) { pl.cash = 0; pl.hold = {}; }
+}
+const qualPlace = game => QUAL.find(q => q.id === game.qual.places[game.qual.round]);
+function qualRound(game, picks) { // picks: { pid: { job, opt } }
+  const r = rng(0); r.setState(game.rngState); const place = qualPlace(game), last = [];
+  for (const pl of game.players) {
+    const pk = picks[pl.id] || { job: place.jobs[0].id }, j = place.jobs.find(x => x.id === pk.job) || place.jobs[0], opt = j.opts && j.opts.find(o => o.id === pk.opt);
+    const p = opt ? opt.p : j.p; if (opt && opt.cost) pl.cash = Math.max(0, pl.cash - opt.cost);
+    const ok = r.chance(p); let text, delta = 0;
+    if (ok) { delta = r.int(j.pay[0], j.pay[1]); pl.cash += delta; text = `${j.name}${opt ? ' (' + opt.label.toLowerCase() + ')' : ''}: earned ${delta} taels`;
+      if (j.bonus === 'gossip') { const port = r.pick(PORTS.filter(x => x.id !== 'kanton')), g = r.pick(GOODS); payTavern(game, pl.id, 0, null, { text: `Overheard: ${g.name.toLowerCase()} fetches about ${game.prices[port.id][g.id]} taels in ${port.name}.`, kind: 'hearsay' }); } }
+    else { if (j.lose) { delta = -Math.round(pl.cash * j.lose); pl.cash += delta; } text = `${j.name}: ${j.fail}`; }
+    log(game, pl.id, 'qjob', { at: 'kanton', round: game.qual.round, job: j.id }, p, ok, text);
+    last.push({ pid: pl.id, job: j.name, opt: opt ? opt.label : null, p, ok, delta, text, saved: pl.cash, auto: !picks[pl.id] });
+  }
+  game.qual.last = { round: game.qual.round, place: place.id, results: last }; game.qual.history.push(game.qual.last);
+  game.qual.round++;
+  game.rngState = r.state();
+}
+function finishQual(game) { for (const pl of game.players) { pl.savings = pl.cash; pl.cash += QBASE; } game.qual.done = true; }
+
+// ---------- battles, one round at a time ----------
+// A month at sea runs in three steps: startMonth rolls who meets whom, battleRound plays one round
+// of the first battle in the queue (the player chooses each time), finishMonth does storms and arrivals.
+function fleeChance(pl, ships) { return Math.min(.85, .35 + .25 * S[pl.ship].speed ** -1 - ships * .02); }
+function battleRound(game, choice, by) {
+  const b = game.battles && game.battles[0]; if (!b) return null;
+  const r = rng(0); r.setState(game.rngState);
+  const pl = game.players.find(p => p.id === b.pid), name = b.name;
+  b.round++;
+  const who = by === 'player' ? 'Your orders: ' : by === 'captain' ? 'The captain decides: ' : 'Orders: ';
+  if (choice !== b.last && !(b.kind === 'prize' && choice === 'flee')) { b.last = choice; log(game, pl.id, 'order', { at: pl.dest, choice, guns: pl.guns, ships: b.ships, by }, null, true, who + (choice === 'fight' ? `fight! ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships} ${b.ships === 1 ? 'ship' : 'ships'}` : `run for it! ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships} ${b.ships === 1 ? 'ship' : 'ships'}`)); }
+  let over = false;
+  if (choice === 'flee' && b.kind === 'prize') { over = 'letgo'; log(game, pl.id, 'letgo', { at: pl.dest }, null, true, `You let ${name} sail on`); }
+  else if (choice === 'flee') {
+    const p = fleeChance(pl, b.ships), ok = r.chance(p);
+    log(game, pl.id, 'flee', { at: pl.dest, enemy: b.kind, round: b.round }, p, ok, ok ? `Escaped from ${name}` : `Tried to flee, but ${name} caught up`);
+    if (ok) { pl.stats.fled++; over = 'fled'; }
+  } else {
+    let hits = 0; for (let i = 0; i < pl.guns; i++) if (r.chance(.4)) hits++;
+    const sunk = Math.min(b.ships, Math.floor(hits / b.toughness));
+    b.ships -= sunk; pl.stats.sunk += sunk;
+    log(game, pl.id, 'volley', { at: pl.dest, round: b.round, guns: pl.guns, hits, sunk }, .4, hits > 0, `Your ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} fired: ${hits} ${hits === 1 ? 'hit' : 'hits'}, ${sunk} sunk`);
+  }
+  if (!over && b.ships > 0) {
+    let dmg = 0; for (let i = 0; i < b.ships; i++) if (r.chance(b.aim)) dmg += r.int(2, 6);
+    dmg = Math.round(dmg * (S[pl.ship].cargo >= 250 ? .6 : 1));
+    pl.hull = Math.max(0, pl.hull - dmg);
+    log(game, pl.id, 'hit', { at: pl.dest, round: b.round, dmg }, b.aim, dmg > 0, dmg > 0 ? `Enemy fire: hull −${dmg}%` : 'Enemy fire missed');
+  }
+  if (!over) {
+    if (pl.hull <= 0) { pl.hold = {}; pl.paid = {}; pl.hull = 20; pl.stats.robbed++; over = 'lost'; log(game, pl.id, 'lost', { at: pl.dest }, null, true, `${name[0].toUpperCase() + name.slice(1)} took the whole cargo`); }
+    else if (b.ships === 0) { const booty = Math.round(b.booty * b.ships0 * (.6 + r.next() * .8)); pl.cash += booty; over = 'won';
+      if (b.kind === 'prize') { const g = r.pick(GOODS.filter(x => x.base < 200)), q = Math.min(cargoFree(pl), r.int(3, 8) * b.ships0); if (q > 0) pl.hold[g.id] = (pl.hold[g.id] || 0) + q;
+        log(game, pl.id, 'booty', { at: pl.dest, booty }, null, true, `Prize taken! ${booty} taels${q > 0 ? ` and ${q} chests of ${g.name.toLowerCase()}` : ''}`); }
+      else log(game, pl.id, 'booty', { at: pl.dest, booty }, null, true, `Victory! Booty from ${name}: ${booty} taels`); }
+    else if (b.round >= 8) { over = 'standoff'; log(game, pl.id, 'standoff', { at: pl.dest }, null, true, `The ${b.kind === 'liyuen' ? 'war junks' : 'pirates'} broke off. Hull at ${pl.hull}%`); }
+  }
+  if (over && over !== 'won' && over !== 'lost' && b.ships0 > b.ships) { // ships you sank still pay, even if you broke off
+    const sunk = b.ships0 - b.ships, salv = Math.round(b.booty * sunk * .5 * (.6 + r.next() * .8)); pl.cash += salv;
+    log(game, pl.id, 'booty', { at: pl.dest, booty: salv }, null, true, `Salvage from ${sunk} sunk ${sunk === 1 ? 'ship' : 'ships'}: ${salv} taels`); }
+  if (over) { b.over = over; game.battles.shift(); }
+  game.rngState = r.state();
+  return over;
+}
+
+function enemyFor(kind, r, pl) {
+  const size = S[pl.ship].cargo;
+  if (kind === 'liyuen') return { kind, name: "Li Yuen's fleet", ships: r.int(6, 12) + Math.round(size / 60), toughness: 2, aim: .35, booty: 180 };
+  if (kind === 'prize') { const n = r.int(1, 2); return { kind, name: n > 1 ? 'the merchantmen' : 'the merchant junk', ships: n, toughness: 1, aim: .12, booty: 200 }; }
+  return { kind, name: 'the pirates', ships: r.int(2, 5) + Math.round(size / 120), toughness: 1, aim: .3, booty: 110 };
+}
+
+function startMonth(game) {
+  const r = rng(0); r.setState(game.rngState);
+  game.month++; game.battles = []; let seq = 0;
+  for (const pl of game.players) {
+    if (!pl.dest) continue;
+    const sea = P[pl.dest].sea;
+    const pp = (CFG.pirates[sea] || .1) * (pl.hunt ? 1.4 : 1);
+    if (pl.hunt && r.chance(.4)) { const en = enemyFor('prize', r, pl); log(game, pl.id, 'prize', { at: pl.dest, ships: en.ships }, .4, true, en.ships > 1 ? 'Two fat merchant junks on the horizon!' : 'A fat merchant junk on the horizon!'); game.battles.push({ ...en, pid: pl.id, ships0: en.ships, round: 0, last: null, id: `${game.month}.${seq++}` }); }
+    if (r.chance(pp)) { const en = enemyFor('pirates', r, pl); log(game, pl.id, 'pirates', { at: pl.dest, ships: en.ships }, pp, true, `Pirates sighted: ${en.ships} ships!`); game.battles.push({ ...en, pid: pl.id, ships0: en.ships, round: 0, last: null, id: `${game.month}.${seq++}` }); }
+    const ly = CFG.liYuen[sea] || 0;
+    if (ly && pl.tributeUntil < game.month && r.chance(ly)) { const en = enemyFor('liyuen', r, pl); log(game, pl.id, 'liyuen', { at: pl.dest, ships: en.ships }, ly, true, `Li Yuen's fleet: ${en.ships} war junks!`); game.battles.push({ ...en, pid: pl.id, ships0: en.ships, round: 0, last: null, id: `${game.month}.${seq++}` }); }
+  }
+  game.rngState = r.state();
+}
+function finishMonth(game) {
+  const r = rng(0); r.setState(game.rngState);
+  for (const pl of game.players) {
+    if (!pl.dest) continue;
+    if (r.chance(CFG.storm)) { const d = r.int(5, 20); pl.hull = Math.max(10, pl.hull - d); log(game, pl.id, 'storm', { at: pl.dest, dmg: d }, CFG.storm, true, `Storm: hull −${d}%`); }
+    if (game.month >= pl.eta) { pl.port = pl.dest; pl.dest = null; pl.arrived = game.month; game.prices[pl.port] = rollPrices(r, pl.port, game, pl.id); }
+  }
+  delete game.battles;
+  game.goldPriceNow = Math.round(r.range(...CFG.goldPrice));
+  if (game.log.length > 400) game.log = game.log.slice(-400);
+  game.rngState = r.state();
+}
+// the whole month in one go (simulator, and "captain decides" for everyone)
+function advance(game, choose) {
+  startMonth(game);
+  while (game.battles.length) { const b = game.battles[0], pl = game.players.find(p => p.id === b.pid); battleRound(game, choose ? choose(pl, b) : (pl.guns * 2 >= b.ships ? 'fight' : 'flee'), 'captain'); }
+  finishMonth(game);
+}
+const captainChoice = (pl, b) => b.kind === 'prize' ? (pl.guns >= b.ships ? 'fight' : 'flee') : pl.stance === 'fight' ? 'fight' : pl.stance === 'flee' ? 'flee' : (pl.guns * 2 >= b.ships ? 'fight' : 'flee');
+
+function netWorth(game, pl) { // i taels, med lasten värderad till medelpris
+  return pl.cash + pl.gold * (CFG.goldPrice[0] + CFG.goldPrice[1]) / 2 + Object.entries(pl.hold).reduce((a, [g, q]) => a + q * G[g].base, 0) + Math.round(S[pl.ship].price * CFG.tradeIn);
+}
+
+const api = { QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
+if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TaipanEngine = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

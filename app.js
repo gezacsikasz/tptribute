@@ -1,0 +1,975 @@
+// Taipan – prototyp, steg 3. Tv:n (värden) räknar spelet; mobilerna skickar order.
+{
+const E = window.TaipanEngine;
+const ANIMALS = [['tiger','虎','Tiger','#9b2d20'],['drake','龙','Dragon','#3f5f8f'],['lejon','狮','Lion','#4d6b2f'],['leopard','豹','Leopard','#1f1a14'],['hast','马','Horse','#c08a2a'],['fenix','凤','Phoenix','#6b3f7a']];
+const AN = Object.fromEntries(ANIMALS.map(a => [a[0], a]));
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const monthName = m => `${MONTHS[m % 12]} ${1760 + Math.floor(m / 12)}`;
+const $ = i => document.getElementById(i);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = n => Math.round(n).toLocaleString('en-US');
+const TAB = Math.random().toString(36).slice(2); // this browser tab, so two tabs of the same person can tell each other apart
+const clone = o => JSON.parse(JSON.stringify(o));
+const EV = ['pirates', 'liyuen', 'prize', 'order', 'flee', 'letgo', 'volley', 'hit', 'standoff', 'lost', 'booty', 'storm', 'job'];
+const mkey = g => g ? g.seed + ':' + g.month : null; // a month in this particular game
+
+const st = { view: null, db: null, room: null, uid: null, isOwner: false, canWrite: null, players: {}, online: new Set(), game: null, phase: 'lobby', draft: null, draftMonth: -1, stepIdx: 0, showLog: false, busy: false, anim: null, shown: null };
+let ls = {}; try { ls = JSON.parse(localStorage.getItem('taipan-proto') || '{}'); } catch (e) {}
+const save = () => { try { localStorage.setItem('taipan-proto', JSON.stringify(ls)); } catch (e) {} };
+function toast(t) { const e = $('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => e.hidden = true, 3000); }
+
+// ---------- vyer ----------
+function show(v) { st.view = v; for (const s of ['start', 'phone', 'tv']) $(s).hidden = s !== v; if (v !== 'start') { ls.view = v; save(); } presence(); render(); }
+$('pickTv').onclick = () => show('tv');
+$('pickPhone').onclick = () => show('phone');
+function backToStart() { ls.view = null; save(); show('start'); }
+const h = location.hash.slice(1);
+show(h === 'tv' ? 'tv' : (h === 'spelare' || h === 'player') ? 'phone' : (ls.view || 'start'));
+
+// ---------- order: spelarens plan för hamnbesöket ----------
+const emptyDraft = () => ({ tavern: [], talk: {}, trade: {}, repair: false, guns: 0, ship: null, gold: 0, tribute: false, dest: undefined, stance: ls.stance || 'auto', job: null, hunt: false });
+// base = the game as it stood when the player saw the tavern (offers are computed from it)
+function applyOrder(game, pid, o, base, track) {
+  const pl = game.players.find(p => p.id === pid); let c = pl.cash;
+  const step = name => { if (track && pl.cash !== c) track(name, pl.cash - c); c = pl.cash; };
+  const sc = (o.talk || (o.tavern && o.tavern.length)) ? tavernScene(base || game, pid) : null;
+  if (sc) {
+    for (const [fid, t] of Object.entries(o.talk || {})) { const f = sc.folk.find(x => x.id === fid), tp = f && f.topics.find(x => x.id === t.topic); if (!tp || !t.beers) continue; const h = hearsay(base || game, sc, f, tp, t.beers); E.payTavern(game, pid, t.beers * DRINK_PRICE, null, { text: `${f.c.n}: "${h.text}"`, kind: 'hearsay' }); }
+    if ((o.tavern || []).includes('deal') && sc.deal) E.payTavern(game, pid, sc.deal.price, sc.deal.card, { text: sc.deal.answer, kind: 'deal' });
+  }
+  step('Tavern');
+  for (const [g, d] of Object.entries(o.trade || {})) if (d < 0) E.sell(game, pid, g, -d);
+  step('Sales');
+  if (o.ship) E.buyShip(game, pid, o.ship);
+  step('New ship (after trade-in)');
+  if (o.repair) E.repair(game, pid);
+  step('Repairs');
+  for (let i = 0; i < (o.guns || 0); i++) E.buyGun(game, pid);
+  step('Guns');
+  if (o.tribute) E.payTribute(game, pid);
+  step("Li Yuen's protection");
+  if (o.gold > 0) E.buyGold(game, pid, o.gold);
+  step('Gold for the vault');
+  for (const [g, d] of Object.entries(o.trade || {})) if (d > 0) E.buy(game, pid, g, d);
+  step('Purchases');
+  pl.stance = o.stance || 'auto';
+  if (o.dest && o.dest !== 'stay') { E.setSail(game, pid, o.dest); pl.hunt = !!o.hunt; }
+}
+function goSignal(g) { const k = mkey(g); return st.goLocal === k || Object.values(st.players).some(p => p && p.go === k); }
+function me(game) { return game && game.players.find(p => p.id === st.uid); }
+function preview(track) { const g = clone(st.game); applyOrder(g, st.uid, st.draft, st.game, track); return { g, pl: me(g) }; }
+
+// ---------- skriva ----------
+let chain = Promise.resolve();
+function writeDoc(path, data) { if (!st.db) { toast('Not connected yet.'); return Promise.resolve(false); } chain = chain.then(() => st.db.doc(path).set(data)).then(() => true).catch(err => { toast('Could not save: ' + (err && err.message || err)); return false; }); return chain; }
+function writeMine(patch) {
+  if (!st.uid) return;
+  const cur = st.players[st.uid] || {};
+  const doc = { name: '', house: '', animal: null, ready: false, joinedAt: Date.now(), ...cur, ...patch, updatedAt: Date.now() };
+  st.players[st.uid] = doc;
+  return writeDoc('players/' + st.uid, doc);
+}
+function writeGame(phase, game) { st.phase = phase; st.game = game; return writeDoc('game/state', { phase, game, at: Date.now() }); }
+
+// ---------- rendering ----------
+function render() { if (st.view === 'phone') renderPhone(); if (st.view === 'tv') renderTv(); const vt = $('viewToggle'); vt.hidden = !(st.view === 'phone' || st.view === 'tv'); vt.textContent = st.view === 'tv' ? 'My phone' : 'TV view'; }
+$('viewToggle').onclick = () => { show(st.view === 'tv' ? 'phone' : 'tv'); window.scrollTo(0, 0); };
+const seal = (animal, cls = '') => { const a = AN[animal]; return `<span class="seal ${cls}" style="background:${a ? a[3] : '#c9b07c'}">${a ? a[1] : '?'}</span>`; };
+const pname = id => (st.players[id] && st.players[id].name) || 'Someone';
+
+// ===== MOBIL =====
+function renderPhone() {
+  const head = $('ph-head'), body = $('ph-body'), foot = $('ph-foot');
+  const inGame = st.phase !== 'lobby' && st.game && me(st.game);
+  if (!inGame) return renderPhoneLobby(head, body, foot);
+  if (st.phase === 'qual') { body.dataset.lobby = ''; return renderQualPhone(head, body, foot); }
+  body.dataset.lobby = '';
+  const g = st.game, pl = me(g);
+  if (st.phase === 'end') {
+    head.innerHTML = `<div class="small muted sc">The game is over</div><h1>${esc(pname(g.winner))} is Tai-pan!</h1>`;
+    body.innerHTML = `<div class="note">Your gold: <b>${pl.gold} kg</b>. See the TV for the final standings.</div>` + logHtml(pl);
+    foot.innerHTML = `<button class="small" id="sw" style="border:0;text-decoration:underline">Switch screen</button>`; $('sw').onclick = backToStart; return;
+  }
+  if (pl.dest) {
+    const b = g.battles && g.battles[0];
+    if (b && b.pid === st.uid) return renderBattle(head, body, foot, g, pl, b);
+    head.innerHTML = `<div class="small muted sc">${esc(monthName(g.month))} · at sea</div><h1>Bound for ${esc(E.P[pl.dest].name)}</h1><div class="small muted it">Arriving in ${esc(monthName(pl.eta))}.</div>`;
+    const hd = (st.players[st.uid] || {}).hunt, hunting = hd && hd.month === mkey(g) ? hd.on : !!pl.hunt;
+    const huntHtml = `<div class="card"><h2>This month at sea</h2><div class="seg" style="grid-template-columns:1fr 1fr;margin-top:6px">${[[false, 'Sail peacefully'], [true, 'Hunt for prizes']].map(([k, n]) => `<button data-seahunt="${k ? 1 : 0}" class="${hunting === k ? 'on' : ''}" style="font-size:14px">${n}</button>`).join('')}</div><div class="small muted it" style="margin-top:6px">Hunting: merchant junks to seize for booty and cargo, but pirates find you more often too.</div></div>`;
+    body.innerHTML = (b ? `<div class="note">${esc(pname(b.pid))} is fighting ${esc(b.name)}. Watch the TV!</div>` : '') + huntHtml + shipHtml(pl) + holdHtml(pl) + `<h2>Latest</h2>` + logHtml(pl, 8);
+    foot.innerHTML = `<div class="small muted it" style="text-align:center">The TV shows the voyage. You trade again when you arrive.</div>`;
+    return;
+  }
+  if (st.draftMonth !== mkey(g)) { // a new month: pick up a draft kept on this device (the phone may have reloaded the page), else start empty
+    const kept = ls.draft && ls.draft.key === mkey(g) + '|' + st.uid ? ls.draft : null;
+    st.draft = kept ? { ...emptyDraft(), ...kept.d } : emptyDraft(); st.draftMonth = mkey(g); st.stepIdx = kept ? kept.step || 0 : 0; st.showLog = false; st.showInv = false; }
+  { const k = JSON.stringify([st.draft, st.stepIdx]); if (k !== st.draftSaved) { st.draftSaved = k; ls.draft = { key: mkey(g) + '|' + st.uid, d: st.draft, step: st.stepIdx }; save(); } }
+  const mine = st.players[st.uid] || {}, sent = mine.order && mine.order.month === mkey(g) && mine.ready;
+  const { g: pg, pl: pp } = preview();
+  const port = E.P[pl.port], cap = E.S[pp.ship].cargo, used = E.cargoUsed(pp);
+  head.innerHTML = `<div class="row"><div class="grow"><div class="small muted sc">${esc(monthName(g.month))}</div><h1>${esc(port.name)}</h1></div><div style="text-align:right"><div class="small muted sc">Cash</div><div style="font-family:'Pirata One',serif;font-size:30px">${fmt(pp.cash)}</div><div class="small muted">taels</div></div></div>
+    <div class="row small" style="margin-top:6px"><span class="grow">${esc(E.S[pp.ship].name)} · hold ${used}/${cap}${pp.gold ? ` · <b style="color:var(--gold)">gold ${pp.gold} kg</b>` : ''}</span><span>${pp.guns} ${pp.guns === 1 ? 'gun' : 'guns'} · hull ${pp.hull}%</span></div><div class="bar" style="margin-top:4px"><i style="width:${Math.min(100, used / cap * 100)}%"></i></div>`;
+  const steps = [['krog', 'Tavern'], ['marknad', 'Market'], ['varv', pl.port === 'kanton' ? 'Shipyard & vault' : 'Shipyard'], ['avresa', 'Departure']];
+  if (st.stepIdx >= steps.length) st.stepIdx = steps.length - 1;
+  const stepId = steps[st.stepIdx][0];
+  const dots = `<div class="steps">${steps.map(([k, n], i) => `<span data-jump="${i}" role="button" class="${i === st.stepIdx ? 'cur' : i < st.stepIdx ? 'done' : ''}">${i < st.stepIdx ? '✓ ' : ''}${n}</span>`).join('<i>›</i>')}<span class="logbtn-row"><button id="openInv" class="logbtn">Inventory</button><button id="openLog" class="logbtn">Logbook</button></span></div>`;
+  let main = '';
+  if (st.showInv) main = `<div class="row"><h2 class="grow">Inventory</h2><button id="closeInv" style="min-height:36px">Close</button></div>` + invHtml(g, pl, pp);
+  else if (st.showLog) main = `<div class="row"><h2 class="grow">Logbook</h2><button id="closeLog" style="min-height:36px">Close</button></div>` + logHtml(pl);
+  else if (stepId === 'krog') main = voyageHtml(g, pl) + tavernHtml(g, pl, pp, sent);
+  else if (stepId === 'marknad') {
+    const step = Math.max(1, Math.round(cap / 20));
+    main = `<div><div class="row small muted sc" style="padding-bottom:4px;border-bottom:2px solid var(--ink)"><span class="grow">Goods</span><span style="width:44px;text-align:right">Price</span><span style="width:136px;text-align:center">In hold</span><span style="width:36px"></span></div>` +
+      E.GOODS.map(gd => {
+        const price = E.dealPrice(g, pl, gd.id), deal = price !== g.prices[pl.port][gd.id], have = pp.hold[gd.id] || 0, d = st.draft.trade[gd.id] || 0;
+        const ratio = price / gd.base, hint = ratio < .8 ? ['Cheap here', 'var(--green)'] : ratio > 1.25 ? [have > 0 ? 'Dear here, sell!' : 'Dear here', 'var(--red)'] : ['', ''];
+        return `<div class="good"><div><div class="nm">${esc(gd.name)}</div>${deal ? '<div class="hint" style="color:var(--red)">Insider deal: half price!</div>' : `<div class="hint" style="color:${hint[1]}">${hint[0]}</div>`}${paidHtml(pl, gd.id, g.prices[pl.port][gd.id])}</div><div class="pr">${fmt(price)}</div>
+          <button data-t="${gd.id}" data-d="${-step}" aria-label="Sell ${esc(gd.name)}" ${sent || have <= 0 ? 'disabled' : ''}>Sell</button>
+          <div class="q">${have}${d ? `<span class="delta" style="color:${d > 0 ? 'var(--green)' : 'var(--red)'}">${d > 0 ? '+' : ''}${d}</span>` : ''}</div>
+          <button class="plus" data-t="${gd.id}" data-d="${step}" aria-label="Buy ${esc(gd.name)}" ${sent ? 'disabled' : ''}>Buy</button>
+          <button data-max="${gd.id}" aria-label="Fill the hold with ${esc(gd.name)}" style="font-size:12px" ${sent ? 'disabled' : ''}>max</button></div>`;
+      }).join('') + `</div><div class="small muted it">Changes take effect when you sail. Press Buy again after Sell to undo.</div>`;
+  } else if (stepId === 'varv') {
+    const kanton = pl.port === 'kanton', next = E.SHIPS[E.SHIPS.findIndex(s => s.id === pl.ship) + 1];
+    const goldP = g.goldPriceNow || Math.round((E.CFG.goldPrice[0] + E.CFG.goldPrice[1]) / 2);
+    const rc = E.repairCost(pl.port), gc = E.gunCost(pl.port), full = (100 - pl.hull) * rc;
+    main = (kanton ? `<div class="card"><h2>The vault</h2><div>Gold in the vault: <b>${pp.gold} kg</b> of ${g.goalKg} kg</div><div class="bar" style="margin:6px 0"><i style="width:${Math.min(100, pp.gold / g.goalKg * 100)}%;background:var(--gold)"></i></div>
+      <div class="small muted">Gold price today: ${fmt(goldP)} taels per kg</div>
+      <div class="row" style="margin-top:8px"><button data-gold="-1" ${sent || st.draft.gold <= 0 ? 'disabled' : ''}>−</button><div class="grow" style="text-align:center">Buy <b>${st.draft.gold}</b> kg</div><button class="dark" data-gold="1" ${sent ? 'disabled' : ''}>Buy</button><button data-gold="max" ${sent ? 'disabled' : ''} style="font-size:13px">max</button></div></div>` : '') +
+      `<div class="card"><h2>The shipyard</h2>${kanton ? '' : `<div class="small muted it">Yard prices here are ${Math.round((E.yard(pl.port) - 1) * 100)}% above Canton. New ships and Li Yuen's protection are only sold in Canton.</div>`}
+      <div class="row" style="margin-top:6px"><span class="grow">Repair the hull (${pl.hull}%)<br><span class="small muted">${rc} taels per %${st.draft.repair && pp.hull < 100 ? ` · cash runs out at ${pp.hull}%` : ''}</span></span><button data-repair class="${st.draft.repair ? 'on' : ''}" ${sent || pl.hull >= 100 ? 'disabled' : ''}>${st.draft.repair ? `Repairing to ${pp.hull}%` : fmt(full) + ' taels'}</button></div>
+      <div class="row" style="margin-top:6px"><span class="grow">Buy guns (${fmt(gc)} each)<br><span class="small muted">each takes the space of ${E.CFG.gunSpace} chests</span></span><button data-gun="-1" ${sent || !st.draft.guns ? 'disabled' : ''}>−</button><b>${st.draft.guns}</b><button class="dark" data-gun="1" ${sent ? 'disabled' : ''}>Buy</button></div>
+      ${kanton && next ? `<div class="row" style="margin-top:6px"><span class="grow">Trade up to ${esc(next.name)}<br><span class="small muted">${next.cargo} chests · ${fmt(next.price - Math.round(E.S[pl.ship].price * E.CFG.tradeIn))} taels with trade-in</span></span><button data-ship="${next.id}" class="${st.draft.ship ? 'on' : ''}" ${sent ? 'disabled' : ''}>${st.draft.ship ? 'Buying' : 'Buy'}</button></div>` : ''}
+      ${kanton ? `<div class="row" style="margin-top:6px"><span class="grow">Li Yuen's protection for ${E.CFG.tributeMonths} months${pl.tributeUntil >= g.month ? `<br><span class="small muted">valid until ${esc(monthName(pl.tributeUntil))}</span>` : ''}</span><button data-tribute class="${st.draft.tribute ? 'on' : ''}" ${sent ? 'disabled' : ''}>${st.draft.tribute ? 'Paying' : fmt(E.CFG.tribute)}</button></div>` : ''}</div>`;
+  } else {
+    const dests = E.PORTS.filter(p => p.id !== pl.port && E.canReach(p.id, pp.ship));
+    main = `<h2 id="destHead">Next port</h2><div class="dests">${dests.map(p => `<button data-dest="${p.id}" class="${st.draft.dest === p.id ? 'on' : ''}" ${sent ? 'disabled' : ''}>${esc(p.name)}<br><span class="small">${E.travelMonths(pl.port, p.id, pp.ship)} mo</span></button>`).join('')}<button data-dest="stay" class="${st.draft.dest === 'stay' ? 'on' : ''}" ${sent ? 'disabled' : ''}>Stay in port<br><span class="small">1 mo</span></button></div>
+      <h2>In battle, if you don't answer in time</h2><div class="seg">${[['fight', 'Fight'], ['auto', 'Captain decides'], ['flee', 'Flee']].map(([k, n]) => `<button data-stance="${k}" class="${st.draft.stance === k ? 'on' : ''}" ${sent ? 'disabled' : ''} style="font-size:14px">${n}</button>`).join('')}</div>`;
+    if (st.draft.dest === 'stay') { const jobs = E.jobsFor(g, st.uid), RISK = [['safe', 'var(--green)'], ['some risk', 'var(--gold)'], ['high risk', 'var(--red)']], cur = st.draft.job || {};
+      main += `<h2>Work while you wait <span class="small muted it">optional</span></h2>${jobs.map(j => `<div class="card job ${cur.id === j.id ? 'on' : ''}"><div class="row small"><b class="sc" style="color:${RISK[j.tier][1]}">${RISK[j.tier][0]}</b><span class="grow"></span><span>${j.pay[0]}–${j.pay[1]} taels</span></div><div>${esc(j.name)}</div>
+        ${j.opts ? `<div class="choices">${j.opts.map(o => `<button data-job="${j.id}" data-opt="${o.id}" class="${cur.id === j.id && cur.opt === o.id ? 'on' : ''}" ${sent ? 'disabled' : ''}>${esc(o.label)}${o.cost ? ` (−${o.cost} taels)` : ''} · ${Math.round(o.p * 100)}%</button>`).join('')}</div>` : `<button data-job="${j.id}" class="${cur.id === j.id ? 'on' : ''}" ${sent ? 'disabled' : ''}>${cur.id === j.id ? 'Taken' : 'Take the job'} · ${Math.round(j.p * 100)}% chance</button>`}
+        ${j.fine || j.hull ? `<div class="small muted it">If it goes wrong: ${esc(j.fail)}</div>` : ''}</div>`).join('')}<div class="small muted it">The outcome is shown on the TV next month.</div>`; }
+    else if (st.draft.dest) main += `<h2>On the voyage</h2><div class="seg" style="grid-template-columns:1fr 1fr">${[[false, 'Sail peacefully'], [true, 'Hunt for prizes']].map(([k, n]) => `<button data-hunt="${k ? 1 : 0}" class="${!!st.draft.hunt === k ? 'on' : ''}" ${sent ? 'disabled' : ''} style="font-size:14px">${n}</button>`).join('')}</div><div class="small muted it">Hunting: look for merchant junks to seize (booty and cargo), but pirates find you more often too. You can change this at sea.</div>`;
+    main += receiptHtml() + `<div class="note">After departure: cash <b>${fmt(pp.cash)}</b> taels · hold ${used}/${cap} · gold ${pp.gold} kg</div>`;
+  }
+  body.innerHTML = dots + main;
+  if ($('openLog')) $('openLog').onclick = () => { st.showLog = true; st.showInv = false; render(); };
+  if ($('openInv')) $('openInv').onclick = () => { st.showInv = true; st.showLog = false; render(); };
+  if ($('closeInv')) $('closeInv').onclick = () => { st.showInv = false; render(); };
+  if ($('closeLog')) $('closeLog').onclick = () => { st.showLog = false; render(); };
+  const waiting = st.game.players.filter(p => !p.dest && !(st.players[p.id] && st.players[p.id].order && st.players[p.id].order.month === mkey(g) && st.players[p.id].ready)).map(p => pname(p.id));
+  const others = waiting.filter(n => n !== pname(st.uid));
+  const last = st.stepIdx === steps.length - 1;
+  const changed = stepId === 'krog' ? (st.draft.tavern.length > 0 || Object.values(st.draft.talk || {}).some(t => t.beers)) : stepId === 'marknad' ? Object.keys(st.draft.trade).length > 0 : stepId === 'varv' ? (st.draft.repair || st.draft.guns || st.draft.ship || st.draft.gold || st.draft.tribute) : true;
+  foot.innerHTML = sent
+    ? (waiting.length
+      ? `<button class="main" id="unsend" style="background:var(--ink)">Change my mind</button><div class="small muted it" style="text-align:center">Waiting for ${esc(waiting.join(', '))}</div>`
+      : `<button class="main" id="goSail" ${goSignal(g) ? 'disabled' : ''}>${goSignal(g) ? 'Hoisting the sails…' : 'To new adventures!'}</button><div class="row"><button id="unsend" class="grow" style="min-height:38px;font-size:15px">Change my mind</button></div><div class="small muted it" style="text-align:center">Every lantern is green. Anyone can give the signal.</div>`)
+    : `<div class="row">${st.stepIdx > 0 ? '<button id="prev" style="min-height:54px;white-space:nowrap;font-size:15px">‹ Back</button>' : ''}${last
+        ? `<button class="main grow" id="send" ${st.draft.dest ? '' : 'disabled'}>${!st.draft.dest ? 'Choose a port above' : st.draft.dest === 'stay' ? 'Stay one month' : 'Sail for ' + esc(E.P[st.draft.dest].name)}</button>`
+        : `<button class="main grow" id="next" style="${changed ? '' : 'background:var(--ink)'}">${changed ? 'Continue' : 'Skip'} › ${steps[st.stepIdx + 1][1]}</button>`}</div><div class="small muted it" style="text-align:center">${others.length ? esc(others.join(', ')) + (others.length > 1 ? ' are also trading.' : ' is also trading.') : 'You are the last one in port.'}</div>`;
+  const go = d => { st.stepIdx += d; st.showLog = false; st.showInv = false; render(); window.scrollTo(0, 0); const sn = steps[st.stepIdx]; writeMine({ step: sn[1], stepMonth: mkey(g) }); };
+  if ($('next')) $('next').onclick = () => go(1);
+  for (const j of document.querySelectorAll('#ph-body [data-jump]')) j.onclick = () => { const i = +j.dataset.jump; if (i !== st.stepIdx) go(i - st.stepIdx); };
+  if ($('prev')) $('prev').onclick = () => go(-1);
+  if ($('send')) $('send').onclick = () => { if (!st.draft.dest) return; ls.stance = st.draft.stance; save(); writeMine({ ready: true, step: 'ready', stepMonth: mkey(g), order: { month: mkey(g), ...clone(st.draft) } }); };
+  if ($('goSail')) $('goSail').onclick = () => { st.goLocal = mkey(g); writeMine({ go: mkey(g) }); render(); hostStep(false); };
+  if ($('unsend')) $('unsend').onclick = () => writeMine({ ready: false, go: null, step: steps[st.stepIdx][1], stepMonth: mkey(g) });
+}
+
+// ---------- the tavern ----------
+const TAVERNS = { kanton: ['The Golden Dragon', 'Ah Fook', 'dragon'], macao: ['The Crooked Anchor', 'Senhora Inês', 'anchor'], amoy: ['The Tea Clipper', 'Old Tan', 'tea'], ningbo: ['The Silk Lantern', 'Madam Wu', 'lantern'], nagasaki: ['The Dutch Pipe', 'Hendrik the Fat', 'pipe'], manila: ['La Sirena', 'Doña Pilar', 'mermaid'], malacka: ['The Crossed Oars', 'Rahim', 'oars'], batavia: ['The Windmill', 'Mevrouw Hals', 'windmill'], banda: ['The Nutmeg Tree', 'One-eyed Joost', 'nutmeg'], colombo: ['The Cinnamon Garden', 'Senhor Pereira', 'cinnamon'], calicut: ['The Pepper Sack', 'Auntie Kalyani', 'sack'], calcutta: ['The Company Arms', 'Mrs. Pyke', 'crown'], jingdezhen: ['The Kiln Fire', 'Master Liu', 'vase'] };
+// the innkeepers' faces
+const KEEPERS = {
+  kanton: { p: 'he', hat: 'skullcap', skin: '#d9ab80', coat: '#9b2d20', beard: 'moustache' }, macao: { p: 'she', hat: 'scarf', skin: '#e2b48c', coat: '#3f5f8f' },
+  amoy: { p: 'he', hat: 'conical', skin: '#cf9d70', coat: '#4d6b2f', beard: 'long' }, ningbo: { p: 'she', hat: 'bun', skin: '#e8c29a', coat: '#9b2d20' },
+  nagasaki: { p: 'he', hat: 'cap', skin: '#eab295', coat: '#c08a2a', beard: 'full' }, manila: { p: 'she', hat: 'bun', skin: '#cf9a6c', coat: '#6b3f7a' },
+  malacka: { p: 'he', hat: 'songkok', skin: '#a8743f', coat: '#4d6b2f', beard: 'moustache' }, batavia: { p: 'she', hat: 'veil2', skin: '#f2cfb6', coat: '#3f5f8f' },
+  banda: { p: 'he', hat: 'tricorn', skin: '#d79d78', coat: '#6b5536', beard: 'full', patch: true }, colombo: { p: 'he', hat: 'wig', skin: '#c89167', coat: '#1f1a14' },
+  calicut: { p: 'she', hat: 'scarf', skin: '#9a6840', coat: '#c08a2a' }, calcutta: { p: 'she', hat: 'cap2', skin: '#f2cdb0', coat: '#4d6b2f' },
+  jingdezhen: { p: 'he', hat: 'topknot', skin: '#e2b98f', coat: '#3f5f8f', beard: 'long' }
+};
+const SEAS = { skj: 'the South China Sea', okj: 'the East China Sea', mal: 'the Strait of Malacca', jav: 'the Java Sea', ind: 'the Indian Ocean', flod: 'the rivers inland' };
+const GREET = ['wipes a cup and nods towards the room: "Ears are cheap here. Mouths cost a drink."', 'leans over the counter: "A captain came in yesterday who could not stop talking…"', 'pours you something strong: "Some of my guests know things. Buy them a drink and see."', 'polishes a cup without looking up: "Ask what you like. Believe what you like."'];
+const DRINK = { kanton: 'cup of rice wine', macao: 'glass of port', amoy: 'cup of rice wine', ningbo: 'cup of rice wine', jingdezhen: 'cup of rice wine', nagasaki: 'cup of sake', manila: 'glass of tuba', calcutta: 'pint of ale' };
+const drinkOf = port => DRINK[port] || 'mug of arrack';
+const DRINK_PRICE = 12, MAX_DRINKS = 5;
+const TRUTH = [0, .5, .7, .85, .6, .3]; // how likely the story is true after n drinks: more helps, until it doesn't
+const FOLK = [
+  { n: 'Tomás', d: 'a Portuguese mate with a gold earring', p: 'he', hat: 'tricorn', skin: '#d6a57a', beard: 'stubble', coat: '#3f5f8f' },
+  { n: 'Widow Liang', d: 'who sells dumplings by the door', p: 'she', hat: 'bun', skin: '#e3bb92', coat: '#6b3f7a' },
+  { n: 'Old Hamid', d: 'an Arab pilot with a white beard', p: 'he', hat: 'turban', skin: '#b98457', beard: 'long', coat: '#e8d6a8' },
+  { n: 'Jan Pieterszoon', d: 'a sunburnt Dutch gunner', p: 'he', hat: 'cap', skin: '#e4a385', beard: 'full', coat: '#4d6b2f' },
+  { n: 'Little Chen', d: 'a deck boy who hears everything', p: 'he', hat: 'skullcap', skin: '#e6c094', coat: '#9b2d20' },
+  { n: 'Rosa', d: 'a cigar roller from Manila', p: 'she', hat: 'scarf', skin: '#c99366', coat: '#c08a2a' },
+  { n: 'Mr. Finch', d: 'a Company clerk in an inky coat', p: 'he', hat: 'wig', skin: '#efc9ad', coat: '#1f1a14' },
+  { n: 'Abu Bakar', d: 'a Malay boatman', p: 'he', hat: 'songkok', skin: '#a87447', beard: 'moustache', coat: '#4d6b2f' },
+  { n: 'Sister Agnès', d: 'a French nun who keeps the mission books', p: 'she', hat: 'veil', skin: '#f0cdb2', coat: '#1f1a14' },
+  { n: 'Kenji', d: 'a quiet interpreter from Nagasaki', p: 'he', hat: 'topknot', skin: '#e5bf96', coat: '#3f5f8f' },
+  { n: 'Big Wu', d: 'a dock foreman with forearms like hams', p: 'he', hat: 'conical', skin: '#d9a679', beard: 'moustache', coat: '#6b5536' },
+  { n: 'Moll Tibbs', d: 'an English sailmaker with a clay pipe', p: 'she', hat: 'scarf', skin: '#f1c7a8', coat: '#9b2d20' },
+  { n: 'Ravi', d: 'a Bengali moneylender with ink-stained fingers', p: 'he', hat: 'turban', skin: '#9c6b43', beard: 'moustache', coat: '#c08a2a' },
+  { n: 'Granny Ho', d: 'who has outlived three husbands and two pirates', p: 'she', hat: 'bun', skin: '#dcae85', coat: '#4d6b2f' }
+];
+const PRON = { he: ['He', 'his', 'him'], she: ['She', 'her', 'her'] };
+function hashStr(t) { let h = 2166136261; for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return h >>> 0; }
+
+// ink portrait, drawn from a few traits
+function portrait(c, size = 64) {
+  const ink = '#3b2a14', S = c.skin, hair = c.hat === 'wig' ? '#efe9dc' : c.beard === 'long' ? '#e8e2d4' : '#2a1d0e';
+  const hats = {
+    tricorn: `<path d="M22 30 Q50 6 78 30 Q64 24 50 26 Q36 24 22 30Z" fill="#1f1a14"/><path d="M26 29 Q50 20 74 29" stroke="#c08a2a" stroke-width="1.5" fill="none"/>`,
+    bun: `<path d="M29 40 Q30 17 50 17 Q70 17 71 40 Q66 26 50 25 Q34 26 29 40Z" fill="${hair}"/><circle cx="50" cy="13" r="8" fill="${hair}"/><path d="M42 12 L60 9" stroke="#c08a2a" stroke-width="2"/>`,
+    turban: `<path d="M27 36 Q26 14 50 12 Q74 14 73 36 Q50 28 27 36Z" fill="#efe6d2" stroke="${ink}" stroke-width="1.5"/><path d="M30 28 Q50 18 70 28M32 22 Q50 14 68 22" stroke="#b8a98a" fill="none"/><circle cx="50" cy="26" r="3" fill="#9b2d20"/>`,
+    cap: `<path d="M27 33 Q30 15 50 15 Q72 15 74 33 Q50 27 27 33Z" fill="#3b2a14"/><path d="M24 33 Q50 27 78 33" stroke="${ink}" stroke-width="3"/>`,
+    skullcap: `<path d="M31 31 Q33 16 50 16 Q67 16 69 31 Q50 25 31 31Z" fill="#1f1a14"/><circle cx="50" cy="15" r="2.5" fill="#9b2d20"/>`,
+    scarf: `<path d="M27 44 Q24 14 50 13 Q76 14 73 44 Q70 28 50 26 Q30 28 27 44Z" fill="${c.coat}"/><path d="M70 40 Q80 50 74 60" stroke="${c.coat}" stroke-width="5" fill="none"/>`,
+    wig: `<path d="M28 44 Q24 16 50 15 Q76 16 72 44" fill="${hair}" stroke="#cfc6b2"/><circle cx="27" cy="48" r="6" fill="${hair}" stroke="#cfc6b2"/><circle cx="73" cy="48" r="6" fill="${hair}" stroke="#cfc6b2"/>`,
+    songkok: `<path d="M32 30 L33 15 L67 15 L68 30 Q50 26 32 30Z" fill="#1f1a14"/>`,
+    veil: `<path d="M22 70 Q20 16 50 13 Q80 16 78 70 L70 70 Q72 30 50 28 Q28 30 30 70Z" fill="#1f1a14"/><path d="M30 31 Q50 24 70 31" stroke="#f3e7c6" stroke-width="4" fill="none"/>`,
+    topknot: `<path d="M31 30 Q33 19 50 19 Q67 19 69 30 Q50 26 31 30Z" fill="${hair}"/><rect x="46" y="9" width="8" height="12" rx="3" fill="${hair}"/>`,
+    veil2: `<path d="M26 46 Q22 14 50 13 Q78 14 74 46 Q70 28 50 26 Q30 28 26 46Z" fill="#f7f1e2" stroke="#3b2a14" stroke-width="1.5"/><path d="M28 36 Q50 26 72 36" stroke="#cfc6b2" fill="none"/>`,
+    cap2: `<path d="M28 36 Q30 14 50 14 Q70 14 72 36 Q60 26 50 27 Q40 26 28 36Z" fill="#f7f1e2" stroke="#3b2a14" stroke-width="1.5"/><path d="M28 36 Q24 30 30 26M72 36 Q76 30 70 26" stroke="#3b2a14" fill="none"/><path d="M33 28 Q50 20 67 28" stroke="#9b2d20" stroke-width="2" fill="none"/>`,
+    conical: `<path d="M12 31 L50 6 L88 31 Q50 25 12 31Z" fill="#d8b56a" stroke="${ink}" stroke-width="1.5"/><path d="M50 6 L36 29M50 6 L64 29" stroke="#a8894a"/>`
+  };
+  const beards = {
+    stubble: `<path d="M36 58 Q50 72 64 58" stroke="${ink}" stroke-width="5" stroke-dasharray="1 2.2" fill="none" opacity=".55"/>`,
+    full: `<path d="M32 50 Q34 76 50 78 Q66 76 68 50 Q62 62 50 63 Q38 62 32 50Z" fill="#9a5a2c"/>`,
+    long: `<path d="M34 54 Q38 88 50 92 Q62 88 66 54 Q58 64 50 64 Q42 64 34 54Z" fill="${hair}" stroke="#cfc6b2"/>`,
+    moustache: `<path d="M40 59 Q50 54 60 59 Q55 57 50 58 Q45 57 40 59Z" fill="#2a1d0e" stroke="#2a1d0e" stroke-width="2"/>`
+  };
+  return `<svg class="face" width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49" fill="#efe0bb" stroke="${ink}" stroke-width="2"/>
+    <clipPath id="cp${size}${c.n.length}"><circle cx="50" cy="50" r="48"/></clipPath><g clip-path="url(#cp${size}${c.n.length})">
+    <path d="M14 100 Q16 76 38 72 L62 72 Q84 76 86 100Z" fill="${c.coat}" stroke="${ink}" stroke-width="2"/><path d="M42 66 L42 76 Q50 80 58 76 L58 66Z" fill="${S}"/>
+    <ellipse cx="29" cy="47" rx="4" ry="6" fill="${S}" stroke="${ink}" stroke-width="1.5"/><ellipse cx="71" cy="47" rx="4" ry="6" fill="${S}" stroke="${ink}" stroke-width="1.5"/>
+    <ellipse cx="50" cy="46" rx="21" ry="25" fill="${S}" stroke="${ink}" stroke-width="2"/>
+    ${c.hat === 'tricorn' || c.hat === 'cap' || c.hat === 'songkok' ? `<path d="M30 36 Q50 26 70 36" stroke="${hair}" stroke-width="5" fill="none"/>` : ''}
+    <path d="M38 41 Q42 38 46 41M54 41 Q58 38 62 41" stroke="${ink}" stroke-width="2" fill="none"/>
+    <circle cx="42" cy="46" r="2.2" fill="${ink}"/><circle cx="58" cy="46" r="2.2" fill="${ink}"/>
+    <path d="M50 47 Q47 55 50 56 Q52 56 53 55" stroke="${ink}" stroke-width="1.6" fill="none"/>
+    ${beards[c.beard] || ''}<path d="M44 62 Q50 ${c.p === 'she' ? 65 : 64} 56 62" stroke="${c.p === 'she' ? '#9b2d20' : ink}" stroke-width="2" fill="none"/>
+    ${c.patch ? `<path d="M30 40 L70 34" stroke="#1f1a14" stroke-width="1.5"/><ellipse cx="58" cy="45" rx="6" ry="5" fill="#1f1a14"/>` : ''}${hats[c.hat] || ''}</g></svg>`;
+}
+// the hanging sign of each tavern
+function signboard(kind, name) {
+  const P = '#f3e7c6', R = '#9b2d20';
+  const em = {
+    dragon: `<text x="50" y="66" text-anchor="middle" font-family="Ma Shan Zheng" font-size="44" fill="${P}">龙</text>`,
+    tea: `<text x="50" y="66" text-anchor="middle" font-family="Ma Shan Zheng" font-size="44" fill="${P}">茶</text>`,
+    anchor: `<g stroke="${P}" stroke-width="4" fill="none" stroke-linecap="round"><circle cx="50" cy="30" r="5"/><path d="M50 35V70M38 44H62M30 58Q34 72 50 72Q66 72 70 58"/></g>`,
+    lantern: `<g><ellipse cx="50" cy="51" rx="15" ry="17" fill="${R}" stroke="${P}" stroke-width="2"/><rect x="43" y="30" width="14" height="5" fill="${P}"/><rect x="43" y="67" width="14" height="5" fill="${P}"/><path d="M50 34Q41 51 50 68M50 34Q59 51 50 68" stroke="${P}" fill="none"/></g>`,
+    pipe: `<g stroke="${P}" stroke-width="5" fill="none" stroke-linecap="round"><path d="M24 40Q50 50 62 52"/><path d="M62 46h14v14q0 8-7 8t-7-8z" fill="${P}"/></g>`,
+    mermaid: `<g fill="${P}"><circle cx="40" cy="32" r="7"/><path d="M36 40Q30 56 46 62Q58 66 64 74L72 66Q66 68 60 62Q50 54 46 40Z"/></g>`,
+    oars: `<g stroke="${P}" stroke-width="4" stroke-linecap="round"><path d="M28 28L72 72M72 28L28 72"/></g><g fill="${P}"><ellipse cx="27" cy="27" rx="5" ry="9" transform="rotate(-45 27 27)"/><ellipse cx="73" cy="27" rx="5" ry="9" transform="rotate(45 73 27)"/></g>`,
+    windmill: `<g stroke="${P}" stroke-width="3" fill="none"><path d="M42 74L46 50H54L58 74Z" fill="${P}"/><path d="M50 48L30 30M50 48L70 30M50 48L30 66M50 48L70 66"/></g>`,
+    nutmeg: `<g><ellipse cx="50" cy="50" rx="16" ry="19" fill="#6b3f2a" stroke="${P}" stroke-width="2"/><path d="M38 40Q50 50 44 66M62 40Q50 52 56 66M50 31V69" stroke="${R}" stroke-width="2.5" fill="none"/></g>`,
+    cinnamon: `<g stroke="${P}" stroke-width="7" stroke-linecap="round"><path d="M32 70L50 28M44 72L58 28M56 72L70 30"/></g>`,
+    sack: `<path d="M34 40Q30 74 50 74Q70 74 66 40Q58 44 50 40Q42 44 34 40Z" fill="${P}"/><path d="M40 32L50 40L60 32" stroke="${P}" stroke-width="3" fill="none"/>`,
+    crown: `<path d="M28 66L30 38L40 52L50 32L60 52L70 38L72 66Z" fill="${P}"/>`,
+    vase: `<path d="M44 28H56L54 36Q68 46 64 62Q60 72 50 72Q40 72 36 62Q32 46 46 36Z" fill="${P}"/><path d="M40 52Q50 46 60 52" stroke="#3f5f8f" stroke-width="3" fill="none"/>`
+  };
+  return `<svg class="sign" viewBox="0 0 120 112" aria-label="The sign of ${esc(name)}"><path d="M4 6H104" stroke="#2a1d0e" stroke-width="5" stroke-linecap="round"/><path d="M22 8V24M86 8V24" stroke="#6b5536" stroke-width="2" stroke-dasharray="3 2"/>
+    <g transform="translate(10 22)"><rect x="0" y="0" width="88" height="84" rx="8" fill="#7a4a22" stroke="#2a1d0e" stroke-width="3"/><rect x="5" y="5" width="78" height="74" rx="5" fill="none" stroke="#c08a2a" stroke-width="1.5"/><g transform="translate(-6 -8)">${em[kind] || em.anchor}</g></g></svg>`;
+}
+
+function tavernScene(game, pid) {
+  const pl = game.players.find(p => p.id === pid); if (!pl || pl.dest) return null;
+  const key = `${game.seed}|${game.month}|${pid}|${pl.port}`, r = E.rng(hashStr(key));
+  const others = game.players.filter(p => p.id !== pid), far = E.PORTS.filter(p => p.id !== pl.port);
+  const nameOf = o => (st.players[o.id] && st.players[o.id].name) || o.name;
+  const topic = () => {
+    const t = r.int(0, others.length ? 3 : 2);
+    if (t <= 1) { const port = r.pick(far), gd = r.pick(E.GOODS); return { id: `p-${port.id}-${gd.id}`, label: `${gd.name.toLowerCase()} in ${port.name}`, kind: 'price', port: port.id, good: gd.id }; }
+    if (t === 2) return { id: 'waters', label: 'which waters the pirates favour', kind: 'waters' };
+    const o = r.pick(others); return { id: 'w-' + o.id, label: `${nameOf(o)}'s purse`, kind: 'wealth', who: o.id };
+  };
+  const pickFolk = [...FOLK].sort(() => r.next() - .5).slice(0, 2);
+  const folk = pickFolk.map((c, i) => { let a = topic(), b = topic(), guard = 0; while (b.id === a.id && guard++ < 5) b = topic(); return { id: 'f' + i, c, topics: [a, b] }; });
+  const [name, keeper, sign] = TAVERNS[pl.port] || ['The Harbour Inn', 'The innkeeper', 'anchor'];
+  let deal = null;
+  if (r.chance(.6)) { const port = r.pick(far.filter(p => !p.inland)), cands = E.GOODS.filter(g => E.factor(port.id, g.id) <= 1 && g.base >= 30), gd = r.pick(cands.length ? cands : E.GOODS);
+    deal = { id: 'deal', price: 250, title: `A merchant in ${port.name} will sell you ${gd.name.toLowerCase()} at half price.`, answer: `Insider deal: buy ${gd.name.toLowerCase()} at half price in ${port.name}. Used up after one purchase.`, card: { port: port.id, good: gd.id, factor: .5 } }; }
+  return { key, name, keeper, sign, greet: `${keeper} ${GREET[r.int(0, GREET.length - 1)]}`, folk, deal, drink: drinkOf(pl.port) };
+}
+// what an informant says about a topic after n drinks (the same every time you ask)
+function hearsay(game, scene, f, t, n) {
+  const r = E.rng(hashStr(`${scene.key}|${f.id}|${t.id}|${n}`)), lie = !r.chance(TRUTH[n] || .3);
+  const [He] = PRON[f.c.p];
+  if (t.kind === 'price') { const tv = game.prices[t.port][t.good]; const v = Math.max(1, Math.round(lie ? tv * (r.chance(.5) ? r.range(.4, .65) : r.range(1.6, 2.3)) : tv * r.range(.92, 1.08)));
+    return { text: `${E.G[t.good].name} fetches about ${fmt(v)} taels in ${E.P[t.port].name}.`, lie }; }
+  if (t.kind === 'wealth') { const o = game.players.find(p => p.id === t.who), nm = (st.players[o.id] && st.players[o.id].name) || o.name, w = E.netWorth(game, o) * (lie ? (r.chance(.5) ? r.range(.45, .6) : r.range(1.6, 2)) : r.range(.88, 1.12));
+    return { text: `${nm} is worth about ${fmt(Math.round(w / 100) * 100)} taels, ship and cargo included.`, lie }; }
+  const seas = Object.entries(E.CFG.pirates).filter(([k]) => k !== 'flod').sort((a, b) => b[1] - a[1]).map(([k]) => SEAS[k]);
+  const pair = lie ? seas.slice(-2) : seas.slice(0, 2);
+  return { text: `The pirates are thickest in ${pair[0]} and ${pair[1]}.`, lie };
+}
+const CUES = ['', '{He} takes a long swallow and starts talking.', '{He} leans closer, quite sure of {him}self now.', '{He} wipes {his} mouth and lowers {his} voice.', '{His} eyes are going glassy.', '{He} is singing now, and the story keeps growing.'];
+const cue = (c, n) => { const [He, his, him] = PRON[c.p]; return CUES[n].replace('{He}', He).replace('{His}', his[0].toUpperCase() + his.slice(1)).replace('{his}', his).replace('{him}', him); };
+function tavernHtml(g, pl, pp, sent) {
+  const sc = tavernScene(g, st.uid); if (!sc) return '';
+  const talk = st.draft.talk || {}, notes = (pl.notes || []).slice().reverse(), cards = pl.cards || [];
+  const folkHtml = sc.folk.map(f => {
+    const t = talk[f.id] || {}, [He, his] = PRON[f.c.p], topic = f.topics.find(x => x.id === t.topic);
+    let inner;
+    if (t.left) inner = `<div class="small muted it">You leave ${his === 'her' ? 'her' : 'him'} to ${his} drink.</div>`;
+    else if (!t.beers) inner = `<div class="say">"I could tell you about ${esc(f.topics[0].label)}… or about ${esc(f.topics[1].label)}. Thirsty work, talking."</div>
+      <div class="choices">${f.topics.map(x => `<button class="dark" data-talk="${f.id}" data-topic="${x.id}" ${sent || pp.cash < DRINK_PRICE ? 'disabled' : ''}>Buy a ${esc(sc.drink)} and ask about ${esc(x.label)} <span class="small">(${DRINK_PRICE} taels)</span></button>`).join('')}<button data-talk="${f.id}" data-leave="1" ${sent ? 'disabled' : ''}>No thanks</button></div>`;
+    else { const h = hearsay(g, sc, f, topic, t.beers);
+      inner = `<div class="small muted it">${t.beers} ${t.beers === 1 ? sc.drink : sc.drink.replace(/^(\w+)/, '$1s')} so far. ${esc(cue(f.c, t.beers))}</div><div class="say">"${esc(h.text)}"</div>
+        ${t.done ? `<div class="small muted it">Written in your notes.</div>` : `<div class="choices"><button class="dark" data-talk="${f.id}" data-more="1" ${sent || t.beers >= MAX_DRINKS || pp.cash < DRINK_PRICE ? 'disabled' : ''}>Another ${esc(sc.drink)}? <span class="small">(${DRINK_PRICE} taels)</span></button><button data-talk="${f.id}" data-done="1" ${sent ? 'disabled' : ''}>That's enough, thank you</button></div>`}`; }
+    return `<div class="card folk"><div class="row">${portrait(f.c)}<div class="grow"><div class="nm">${esc(f.c.n)}</div><div class="small muted">${esc(f.c.d)}</div></div></div>${inner}</div>`;
+  }).join('');
+  const keeperC = { n: sc.keeper, ...(KEEPERS[st.game.players.find(p => p.id === st.uid).port] || { p: 'he', hat: 'skullcap', skin: '#d9ab80', coat: '#6b5536' }) };
+  const dealHtml = sc.deal ? `<div class="card folk" style="border-color:var(--red)"><div class="row">${portrait(keeperC, 48)}<div class="grow"><div class="nm">${esc(sc.keeper)}</div><div class="small muted">the innkeeper, quietly</div></div></div>
+      <div class="say">"${esc(sc.deal.title)} I can put you in touch. My word is good."</div>${st.draft.tavern.includes('deal') ? `<div class="answer">${esc(sc.deal.answer)}</div>` : `<div class="choices"><button class="dark" data-buyinfo="deal" ${sent || pp.cash < sc.deal.price ? 'disabled' : ''}>Pay for the introduction <span class="small">(${sc.deal.price} taels)</span></button></div>`}</div>` : '';
+  return `<div class="tavhead">${signboard(sc.sign, sc.name)}<div><h2 style="font-family:'Pirata One',serif;font-size:30px;line-height:1">${esc(sc.name)}</h2><div class="it muted small">${esc(sc.greet)}</div></div></div>
+    ${folkHtml}${dealHtml}
+    ${cards.length || notes.length ? `<section><h2>Your notes <span class="small muted it">only you see these</span></h2>
+      ${cards.map(c => `<div class="note" style="border-left:4px solid var(--red)"><b>Insider deal:</b> ${esc(E.G[c.good].name.toLowerCase())} at half price in ${esc(E.P[c.port].name)}.</div>`).join('')}
+      ${notes.map(n => `<div class="logl"><span>${esc(n.text)}</span><span class="small muted" style="white-space:nowrap">${esc(E.P[n.port] ? E.P[n.port].name : '')} · ${esc(monthName(n.m).split(' ')[0].slice(0, 3))}</span></div>`).join('')}</section>` : ''}`;
+}
+function voyageHtml(g, pl) {
+  const job = (g.log || []).filter(e => e.who === pl.id && e.m === g.month && e.kind === 'job');
+  if (pl.arrived !== g.month) return job.length ? `<div class="card" style="border-color:${job[0].ok ? 'var(--green)' : 'var(--red)'}"><h2>Last month's work</h2>${job.map(e => `<div class="logl"><span>${esc(e.text)}</span><span style="white-space:nowrap;color:${e.ok ? 'var(--green)' : 'var(--red)'}">${Math.round(e.chance * 100)}%</span></div>`).join('')}</div>` : '';
+  const ev = (g.log || []).filter(e => e.who === pl.id && e.m > (pl.left ?? -1) && e.m <= g.month && EV.includes(e.kind));
+  return `<div class="card" style="border-color:${ev.length ? 'var(--red)' : 'var(--ink)'}"><h2>The voyage to ${esc(E.P[pl.port].name)}</h2>${ev.length ? ev.map(e => `<div class="logl"><span>${esc(e.text)}</span><span style="white-space:nowrap;color:${e.ok ? 'var(--green)' : 'var(--red)'}">${e.chance != null ? Math.round(e.chance * 100) + '%' : ''}</span></div>`).join('') : '<div class="small muted it">A calm passage. Nothing to report.</div>'}</div>`;
+}
+function receiptHtml() {
+  const lines = []; preview((name, d) => lines.push([name, d]));
+  if (!lines.length) return '';
+  return `<div class="card"><h2>This visit</h2>${lines.map(([n, d]) => `<div class="row small"><span class="grow">${esc(n)}</span><b style="color:${d > 0 ? 'var(--green)' : 'var(--red)'}">${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}</b></div>`).join('')}</div>`;
+}
+
+function paidHtml(pl, gd, price) { // what the chests still in the hold cost, on average
+  const have = pl.hold[gd] || 0, paid = pl.paid && pl.paid[gd];
+  if (!have || !paid) return '';
+  const avg = Math.round(paid / have), diff = price - avg;
+  return `<div class="paid">paid ${fmt(avg)} each${diff ? ` · <b style="color:${diff > 0 ? 'var(--green)' : 'var(--red)'}">${diff > 0 ? '+' : '−'}${fmt(Math.abs(diff))}</b>` : ''}</div>`;
+}
+function renderBattle(head, body, foot, g, pl, b) {
+  const d = st.players[st.uid] || {}, answered = d.battle && d.battle.id === b.id && d.battle.round === b.round ? d.battle.choice : null;
+  const lines = (g.log || []).filter(e => e.m === g.month && e.who === st.uid && BATTLE_KINDS.includes(e.kind)).slice(-8);
+  const flee = Math.round(E.fleeChance(pl, b.ships) * 100), sail = b.kind === 'liyuen' ? '#9b2d20' : b.kind === 'prize' ? '#d8c08a' : '#1f1a14';
+  head.innerHTML = `<div class="small muted sc">${esc(monthName(g.month))} · bound for ${esc(E.P[pl.dest].name)}</div><h1 style="color:var(--red)">${b.kind === 'liyuen' ? "Li Yuen's fleet!" : b.kind === 'prize' ? 'A prize!' : 'Pirates!'}</h1><div class="small it">${b.round ? `Round ${b.round + 1}. ` : ''}${b.ships} of ${b.ships0} ${b.kind === 'liyuen' ? 'war junks' : b.kind === 'prize' ? 'merchant junks' : 'pirate junks'} still ${b.kind === 'prize' ? 'afloat' : 'in the fight'}.</div>`;
+  body.innerHTML = `<div class="foes">${Array.from({ length: Math.min(10, b.ships0) }, (_, i) => `<span class="${i >= b.ships ? 'down' : ''}">${JUNK(sail)}</span>`).join('')}</div>
+    <div class="card"><div class="row"><b class="grow">${esc(E.S[pl.ship].name)}</b><span>${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'}</span></div><div class="small">Hull ${pl.hull}%</div><div class="bar"><i style="width:${pl.hull}%;background:${pl.hull < 50 ? 'var(--red)' : 'var(--ink)'}"></i></div>
+      <div class="small muted" style="margin-top:6px">Each gun hits 40% of the time. If the hull reaches 0, they take your whole cargo.</div></div>
+    ${lines.length ? `<div>${lines.map(e => `<div class="logl"><span>${esc(e.text)}</span><span style="white-space:nowrap;color:${e.ok ? 'var(--green)' : 'var(--red)'}">${e.chance != null && e.kind !== 'pirates' && e.kind !== 'liyuen' ? Math.round(e.chance * 100) + '%' : ''}</span></div>`).join('')}</div>` : ''}`;
+  foot.innerHTML = answered
+    ? `<div class="note" style="text-align:center">Orders given: <b>${answered === 'fight' ? 'Fight!' : b.kind === 'prize' ? 'Let her go.' : 'Run for it!'}</b> Watch the TV…</div>`
+    : `<div class="row"><button class="main grow" data-order="fight">Fight!<br><span style="font-size:14px;font-family:'IM Fell English',serif">${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships}</span></button><button class="main grow" data-order="flee" style="background:var(--ink)">${b.kind === 'prize' ? 'Let her go' : 'Flee'}<br><span style="font-size:14px;font-family:'IM Fell English',serif">${b.kind === 'prize' ? 'no risk' : flee + '% chance'}</span></button></div><div class="small muted it" style="text-align:center" id="bcount"></div>`;
+  for (const btn of foot.querySelectorAll('[data-order]')) btn.onclick = () => { writeMine({ battle: { id: b.id, round: b.round, choice: btn.dataset.order } }); render(); hostStep(false); };
+  const tick = () => { const c = $('bcount'); if (!c) { clearInterval(st.bTick); st.bTick = null; return; } const left = Math.max(0, Math.ceil((BATTLE_WAIT - (Date.now() - (b.askedAt || Date.now()))) / 1000)); c.textContent = `The captain decides in ${left} s if you don't.`; };
+  clearInterval(st.bTick); st.bTick = setInterval(tick, 1000); tick();
+}
+function shipHtml(pl) { return `<div class="card"><div class="row"><b class="grow">${esc(E.S[pl.ship].name)}</b><span class="small">${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'}</span></div><div class="small">Hull ${pl.hull}%</div><div class="bar"><i style="width:${pl.hull}%;background:${pl.hull < 50 ? 'var(--red)' : 'var(--ink)'}"></i></div></div>`; }
+function invHtml(g, pl, pp) { // what you own now, and what it will be once you sail
+  const S = E.S[pp.ship], goods = [...new Set([...Object.keys(pl.hold), ...Object.keys(pp.hold)])];
+  const here = !pl.dest && g.prices[pl.port];
+  const rows = goods.map(gd => { const q = pl.hold[gd] || 0, q2 = pp.hold[gd] || 0, avg = pp.paid && pp.paid[gd] && q2 ? Math.round(pp.paid[gd] / q2) : pl.paid && pl.paid[gd] && q ? Math.round(pl.paid[gd] / q) : null, price = here ? here[gd] : null;
+    return `<tr><td>${esc(E.G[gd].name)}</td><td class="n">${q}${q2 !== q ? ` <span style="color:${q2 > q ? 'var(--green)' : 'var(--red)'}">→ ${q2}</span>` : ''}</td><td class="n">${avg != null ? fmt(avg) : '–'}</td><td class="n">${price != null ? `${fmt(price)}${avg != null ? ` <span style="color:${price >= avg ? 'var(--green)' : 'var(--red)'}">${price >= avg ? '+' : '−'}${fmt(Math.abs(price - avg))}</span>` : ''}` : '–'}</td></tr>`; }).join('');
+  const chg = (a, b, unit = '') => a === b ? `${fmt(a)}${unit}` : `${fmt(a)}${unit} <span style="color:${b > a ? 'var(--green)' : 'var(--red)'}">→ ${fmt(b)}${unit}</span>`;
+  const cards = pp.cards || [];
+  return `<div class="card"><table class="inv"><thead><tr><th>Goods</th><th class="n">Chests</th><th class="n">Paid each</th><th class="n">${here ? 'Price here' : 'Price'}</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">The hold is empty.</td></tr>'}</tbody></table>
+      <div class="small muted" style="margin-top:6px">Hold ${E.cargoUsed(pp)} of ${S.cargo} chests in use (guns take ${E.CFG.gunSpace} each).</div></div>
+    <div class="card"><div class="row"><span class="grow">Cash</span><b>${chg(pl.cash, pp.cash, ' taels')}</b></div>
+      <div class="row"><span class="grow">Gold in the vault in Canton</span><b style="color:var(--gold)">${chg(pl.gold, pp.gold, ' kg')}</b></div>
+      <div class="row"><span class="grow">Ship</span><b>${pl.ship === pp.ship ? esc(S.name) : `${esc(E.S[pl.ship].name)} → ${esc(S.name)}`}</b></div>
+      <div class="row"><span class="grow">Guns</span><b>${chg(pl.guns, pp.guns)} <span class="small muted">of max ${S.maxGuns}</span></b></div>
+      <div class="row"><span class="grow">Hull</span><b>${chg(pl.hull, pp.hull, '%')}</b></div>
+      ${pl.tributeUntil >= g.month || pp.tributeUntil >= g.month ? `<div class="row"><span class="grow">Li Yuen's protection</span><b>until ${esc(monthName(pp.tributeUntil))}</b></div>` : ''}
+      ${cards.map(c => `<div class="row small"><span class="grow">Insider deal</span><span>${esc(E.G[c.good].name.toLowerCase())}, half price in ${esc(E.P[c.port].name)}</span></div>`).join('')}</div>
+    ${JSON.stringify(pl.hold) !== JSON.stringify(pp.hold) || pl.cash !== pp.cash ? '<div class="small muted it">An arrow shows what changes when you sail. Nothing is final until then.</div>' : ''}`;
+}
+function holdHtml(pl) { const items = Object.entries(pl.hold); return `<div class="card"><h2>The hold</h2>${items.length ? items.map(([gd, q]) => `<div class="row"><span class="grow">${esc(E.G[gd].name)}${pl.paid && pl.paid[gd] ? ` <span class="small muted">paid ${fmt(Math.round(pl.paid[gd] / q))} each</span>` : ''}</span><b>${q}</b></div>`).join('') : '<div class="small muted">Empty.</div>'}<div class="small muted" style="margin-top:4px">Cash ${fmt(pl.cash)} taels · gold ${pl.gold} kg</div></div>`; }
+function logHtml(pl, n = 40) {
+  const mine = (st.game.log || []).filter(e => e.who === pl.id).slice(-n).reverse();
+  if (!mine.length) return '<div class="small muted">Nothing has happened yet.</div>';
+  return '<div>' + mine.map(e => `<div class="logl"><span>${esc(monthName(e.m))} · ${esc(e.text)}</span><span style="white-space:nowrap;color:${e.ok ? 'var(--green)' : 'var(--red)'}">${e.chance != null ? Math.round(e.chance * 100) + '%' : ''}</span></div>`).join('') + '</div>';
+}
+
+function renderPhoneLobby(head, body, foot) {
+  const mine = st.players[st.uid] || {};
+  if (body.dataset.lobby === '1' && $('name')) { // bygg inte om fälten medan någon skriver
+    const taken = new Set(Object.entries(st.players).filter(([id]) => id !== st.uid).map(([, p]) => p.animal));
+    $('animals').innerHTML = animalsHtml(mine, taken); $('lobbyList').innerHTML = lobbyRows(); $('diag').innerHTML = diagHtml();
+    $('ready').textContent = mine.ready ? 'Not ready yet' : 'I am ready';
+    return;
+  }
+  body.dataset.lobby = '1';
+  head.innerHTML = `<div class="small muted sc">Canton · 1760</div><h1>Sign on</h1><div class="small muted it">${st.phase !== 'lobby' ? 'A game is already under way. You will join the next one.' : 'Enter your name in the harbour master\'s book.'}</div>`;
+  const taken = new Set(Object.entries(st.players).filter(([id]) => id !== st.uid).map(([, p]) => p.animal));
+  body.innerHTML = `<label for="name">Your name<input id="name" maxlength="24" autocomplete="off"></label><label for="house">Your trading house<input id="house" maxlength="32" autocomplete="off"></label>
+    <div><h2 style="font-size:15px;margin-bottom:6px">Your emblem</h2><div id="animals">${animalsHtml(mine, taken)}</div></div>
+    <section><h2>The trading houses</h2><div id="lobbyList">${lobbyRows()}</div></section>
+    <details class="small"><summary>Technical</summary><div id="diag">${diagHtml()}</div></details>`;
+  $('name').value = ls.name ?? mine.name ?? ''; $('house').value = ls.house ?? mine.house ?? '';
+  let t; for (const f of ['name', 'house']) $(f).addEventListener('input', () => { ls[f] = $(f).value; save(); clearTimeout(t); t = setTimeout(() => writeMine({ name: $('name').value.trim(), house: $('house').value.trim() }), 600); });
+  foot.innerHTML = `<button class="main" id="ready">${mine.ready ? 'Not ready yet' : 'I am ready'}</button><button class="small" id="sw" style="border:0;text-decoration:underline;min-height:32px">Switch screen</button>`;
+  $('ready').onclick = () => { const mine = st.players[st.uid] || {}; const name = $('name').value.trim(); if (!name) { toast('Write your name first.'); return; } writeMine({ name, house: $('house').value.trim(), ready: !mine.ready }); };
+  $('sw').onclick = backToStart;
+}
+function animalsHtml(mine, taken) { return ANIMALS.map(([k, ch, n, c]) => `<button type="button" data-k="${k}" aria-pressed="${mine.animal === k}" ${taken.has(k) && mine.animal !== k ? 'disabled' : ''}><span class="seal" style="background:${c}">${ch}</span><span class="n">${n}</span></button>`).join(''); }
+function lobbyRows() { const r = Object.entries(st.players).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0)); return r.map(([id, p]) => `<div class="plrow">${seal(p.animal)}<span class="grow">${esc(p.name || '…')}${p.house ? ` <span class="small muted">· ${esc(p.house)}</span>` : ''}${id === st.uid ? ' <span class="small muted">(you)</span>' : ''}</span><span class="small" style="color:${p.ready ? 'var(--green)' : 'var(--red)'}">${p.ready ? 'ready' : 'waiting'}</span></div>`).join('') || '<div class="small muted">No one has signed on yet.</div>'; }
+function diagHtml() { return `<div>Shared data: ${st.db ? 'connected' : 'missing'} · Realtime: ${st.room ? 'connected' : 'missing'} · You are ${st.isOwner ? 'host' : 'guest/member'} · Can write: ${st.canWrite === false ? 'no' : st.canWrite ? 'yes' : 'unknown'}</div>`; }
+
+// händelser på mobilen (delegering)
+$('ph-body').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  if (b.dataset.k) { writeMine({ animal: b.dataset.k }); return; }
+  if (b.dataset.seahunt) { writeMine({ hunt: { month: mkey(st.game), on: b.dataset.seahunt === '1' } }); render(); return; }
+  if (!st.game || !st.draft) return;
+  const d = st.draft, base = me(st.game);
+  if (b.dataset.t) {
+    const gd = b.dataset.t, cur = d.trade[gd] || 0, step = +b.dataset.d;
+    const nextV = Math.max(-(base.hold[gd] || 0), cur + step);
+    d.trade[gd] = nextV; const { pl } = preview();
+    if (step > 0 && (pl.hold[gd] || 0) - (base.hold[gd] || 0) < nextV) { // fick inte plats eller pengarna räckte inte
+      d.trade[gd] = Math.max(cur, (pl.hold[gd] || 0) - (base.hold[gd] || 0));
+      if (d.trade[gd] === cur) toast(E.cargoFree(pl) <= 0 ? 'The hold is full.' : 'Not enough cash.');
+    }
+    if (!d.trade[gd]) delete d.trade[gd];
+  } else if (b.dataset.max) {
+    const gd = b.dataset.max; d.trade[gd] = (d.trade[gd] || 0) + 100000; const { pl } = preview(); d.trade[gd] = (pl.hold[gd] || 0) - (base.hold[gd] || 0); if (!d.trade[gd]) delete d.trade[gd];
+  } else if ('dest' in b.dataset) d.dest = b.dataset.dest;
+  else if (b.dataset.stance) d.stance = b.dataset.stance;
+  else if (b.dataset.job) d.job = d.job && d.job.id === b.dataset.job && d.job.opt === b.dataset.opt ? null : { id: b.dataset.job, opt: b.dataset.opt || null };
+  else if (b.dataset.hunt) d.hunt = b.dataset.hunt === '1';
+  else if (b.dataset.gold) { if (b.dataset.gold === 'max') { d.gold = 100000; d.gold = preview().pl.gold - base.gold; } else d.gold = Math.max(0, d.gold + +b.dataset.gold); const got = preview().pl.gold - base.gold; if (d.gold > got) { d.gold = got; toast('Not enough cash.'); } }
+  else if (b.dataset.talk) { d.talk = d.talk || {}; const t = d.talk[b.dataset.talk] = d.talk[b.dataset.talk] || {};
+    if (b.dataset.leave) t.left = true; else if (b.dataset.topic) { t.topic = b.dataset.topic; t.beers = 1; } else if (b.dataset.more) t.beers = Math.min(MAX_DRINKS, (t.beers || 0) + 1); else if (b.dataset.done) t.done = true; }
+  else if (b.dataset.buyinfo) { if (!d.tavern.includes(b.dataset.buyinfo)) d.tavern.push(b.dataset.buyinfo); }
+  else if ('repair' in b.dataset) d.repair = !d.repair;
+  else if (b.dataset.gun) { const before = d.guns; d.guns = Math.max(0, d.guns + +b.dataset.gun);
+    if (d.guns > before) { const { pl } = preview(), want = base.guns + d.guns; // did it actually fit?
+      if (pl.guns < want) { d.guns = Math.max(0, pl.guns - base.guns); const S = E.S[pl.ship]; toast(pl.guns >= S.maxGuns ? `A ${S.name.toLowerCase()} carries at most ${S.maxGuns} guns.` : E.cargoFree(pl) < E.CFG.gunSpace ? `No room: a gun takes the space of ${E.CFG.gunSpace} chests.` : 'Not enough cash.'); } } }
+  else if (b.dataset.ship) d.ship = d.ship ? null : b.dataset.ship;
+  else if ('tribute' in b.dataset) d.tribute = !d.tribute;
+  render();
+});
+
+// ===== TV =====
+const LON0 = 70, LON1 = 137, LAT0 = -11, LAT1 = LAT0 + (LON1 - LON0) * Math.cos(14 * Math.PI / 180) * 297 / 420;
+const xy = p => [((p.lon - LON0) / (LON1 - LON0)) * 100, ((LAT1 - p.lat) / (LAT1 - LAT0)) * 100];
+const REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+// ---------- sea lanes: ships follow the coasts instead of sailing over land ----------
+const WP = { // open-water waypoints [lon, lat]
+  prd: [113.9, 21.7], scsN: [116.6, 21.2], twn: [119.7, 23.9], ecs: [123.2, 28.2], kys: [127.4, 31.4],
+  scsC: [115.0, 16.0], luzW: [119.6, 15.0], mnl: [120.4, 14.3], vnm: [110.9, 12.0], mek: [107.6, 7.4],
+  sing: [104.6, 1.4], malS: [101.6, 2.4], malN: [98.6, 5.4], aceh: [95.2, 6.6], bayS: [87.5, 8.5], bayC: [87.5, 15.0], hoog: [88.2, 20.9],
+  dondra: [81.0, 5.3], colW: [79.4, 6.9], comorin: [77.4, 7.2], calW: [75.2, 11.0],
+  bangka: [106.0, -1.0], batN: [106.8, -5.4], javaC: [111.5, -5.0], javaE: [116.3, -6.2], flores: [121.5, -6.8], bandaS: [126.6, -5.6],
+  mind: [119.9, 12.8], cuyo: [121.2, 11.3], sulu: [121.5, 7.6], celebes: [122.6, 4.8], molucca: [126.2, 0.2], seram: [127.6, -3.3], trinco: [82.6, 8.0], gaspar: [107.2, -2.8],
+  meiling: [114.3, 25.3], nanchang: [115.9, 28.6]
+};
+const LANES = [
+  ['kanton', 'prd'], ['macao', 'prd'], ['prd', 'scsN'], ['prd', 'scsC'], ['scsN', 'twn'], ['scsN', 'scsC'], ['twn', 'amoy'], ['twn', 'ecs'], ['ecs', 'ningbo'], ['ecs', 'kys'], ['kys', 'nagasaki'],
+  ['scsN', 'luzW'], ['scsC', 'luzW'], ['luzW', 'mnl'], ['mnl', 'manila'], ['scsC', 'vnm'], ['prd', 'vnm'], ['vnm', 'mek'], ['mek', 'sing'], ['sing', 'malS'], ['malS', 'malacka'], ['malS', 'malN'], ['malN', 'aceh'],
+  ['aceh', 'bayS'], ['aceh', 'bayC'], ['bayC', 'hoog'], ['hoog', 'calcutta'], ['bayS', 'trinco'], ['bayC', 'trinco'], ['trinco', 'dondra'], ['dondra', 'colW'], ['colW', 'colombo'], ['colW', 'comorin'], ['dondra', 'comorin'], ['comorin', 'calW'], ['calW', 'calicut'],
+  ['sing', 'bangka'], ['bangka', 'gaspar'], ['gaspar', 'batN'], ['batN', 'batavia'], ['batN', 'javaC'], ['javaC', 'javaE'], ['javaE', 'flores'], ['flores', 'bandaS'], ['bandaS', 'banda'],
+  ['mnl', 'mind'], ['luzW', 'mind'], ['mind', 'cuyo'], ['cuyo', 'sulu'], ['sulu', 'celebes'], ['celebes', 'molucca'], ['molucca', 'seram'], ['seram', 'banda'],
+  ['kanton', 'meiling'], ['meiling', 'nanchang'], ['nanchang', 'jingdezhen']
+];
+const LL = id => WP[id] || [E.P[id].lon, E.P[id].lat];
+const ROUTES = {};
+function seaRoute(a, b) { // shortest chain of lanes, smoothed, as map points with running length
+  const key = a + '>' + b; if (ROUTES[key]) return ROUTES[key];
+  const adj = {}; for (const [u, v] of LANES) { (adj[u] = adj[u] || []).push(v); (adj[v] = adj[v] || []).push(u); }
+  const dist = { [a]: 0 }, prev = {}, todo = new Set([a]);
+  const d2 = (u, v) => { const [x1, y1] = LL(u), [x2, y2] = LL(v); return Math.hypot((x2 - x1) * Math.cos(15 * Math.PI / 180), y2 - y1); };
+  while (todo.size) { let u = null; for (const n of todo) if (u === null || dist[n] < dist[u]) u = n; todo.delete(u); if (u === b) break;
+    for (const v of adj[u] || []) { if (v !== b && E.P[v] && v !== a) continue; const nd = dist[u] + d2(u, v); if (dist[v] === undefined || nd < dist[v]) { dist[v] = nd; prev[v] = u; todo.add(v); } } }
+  let chain = [b]; while (chain[0] !== a && prev[chain[0]]) chain.unshift(prev[chain[0]]);
+  if (chain[0] !== a) chain = [a, b];
+  const pts = chain.map(id => xy({ lon: LL(id)[0], lat: LL(id)[1] }));
+  const out = []; // Catmull-Rom through the points
+  for (let i = 0; i < pts.length - 1; i++) { const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    for (let k = 0; k < 12; k++) { const t = k / 12, t2 = t * t, t3 = t2 * t; out.push([0, 1].map(j => .5 * (2 * p1[j] + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3))); } }
+  out.push(pts[pts.length - 1]);
+  const len = [0]; for (let i = 1; i < out.length; i++) len.push(len[i - 1] + Math.hypot((out[i][0] - out[i - 1][0]) * 1.4147, out[i][1] - out[i - 1][1]));
+  return ROUTES[key] = { pts: out, len, total: len[len.length - 1] };
+}
+function routePoint(a, b, t) {
+  const r = seaRoute(a, b), want = Math.max(0, Math.min(1, t)) * r.total;
+  let i = 1; while (i < r.len.length - 1 && r.len[i] < want) i++;
+  const f = (want - r.len[i - 1]) / ((r.len[i] - r.len[i - 1]) || 1), p = r.pts[i - 1], q = r.pts[i];
+  return [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+}
+const routeD = (a, b) => 'M' + seaRoute(a, b).pts.map(p => p[0].toFixed(2) + ' ' + p[1].toFixed(2)).join('L');
+
+// where a ship is: in port, or a fraction of the way along its route
+const legOf = pl => pl.dest ? [pl.from || pl.port, pl.dest] : null;
+const fracOf = (g, pl) => Math.min(.85, Math.max(.15, (g.month - (pl.left ?? g.month) + .5) / Math.max(1, pl.eta - (pl.left ?? g.month))));
+function tokenPos(g, pl) {
+  if (pl.dest) { const [a, b] = legOf(pl); return routePoint(a, b, fracOf(g, pl)); }
+  let [x, y] = xy(E.P[pl.port]);
+  const same = g.players.filter(q => !q.dest && q.port === pl.port); const k = same.indexOf(pl);
+  if (k > 0) { x += k * 2.4; y -= k * 1.2; }
+  return [x, y];
+}
+const tokColor = id => { const p = st.players[id] || {}; return AN[p.animal] ? AN[p.animal][3] : '#c9b07c'; };
+const tokChar = id => { const p = st.players[id] || {}; return AN[p.animal] ? AN[p.animal][1] : '?'; };
+const lantern = (on, big) => `<svg class="lantern ${on ? 'g' : 'y'} ${big ? 'big' : ''}" viewBox="0 0 40 62" aria-hidden="true"><line x1="20" y1="0" x2="20" y2="8" stroke="#3b2a14" stroke-width="2"/><rect x="11" y="7" width="18" height="6" rx="1.5" fill="#3b2a14"/><ellipse cx="20" cy="31" rx="17" ry="18.5" fill="currentColor"/><path d="M20 13Q9 31 20 49M20 13Q31 31 20 49M20 13Q1 31 20 49M20 13Q39 31 20 49" stroke="rgba(59,42,20,.4)" stroke-width="1.2" fill="none"/><rect x="11" y="48" width="18" height="6" rx="1.5" fill="#3b2a14"/><path d="M17 54h6l-1 8h-4z" fill="#9b2d20"/></svg>`;
+const JUNK = sail => `<svg viewBox="0 0 44 40" aria-hidden="true"><path d="M3 27h38l-6 8H9z" fill="#2a1d0e"/><path d="M15 4v23M29 8v19" stroke="#2a1d0e" stroke-width="1.6"/><path d="M15 5c6 2 9 9 9 20H15z" fill="${sail}"/><path d="M29 9c5 2 8 8 8 16h-8z" fill="${sail}"/><path d="M15 11h8M15 17h9M15 22h9M29 14h6M29 19h7" stroke="rgba(243,231,198,.35)" stroke-width="1"/><path d="M15 4l-5 2 5 1z" fill="#9b2d20"/></svg>`;
+const STORM = `<svg viewBox="0 0 60 50" aria-hidden="true"><path d="M14 30a10 10 0 0 1 2-19 13 13 0 0 1 25 2 9 9 0 0 1 4 17z" fill="#4b5560" stroke="#2a2f35" stroke-width="1.5"/><path d="M30 30l-6 10h6l-4 9 11-13h-6l4-6z" fill="#f0b632"/><path d="M16 36l-3 7M22 36l-3 7M40 36l-3 7" stroke="#6f8aa0" stroke-width="2" stroke-linecap="round"/></svg>`;
+
+function renderTv() {
+  const g = st.game, lobby = $('tvlobby'), win = $('winner'), side = $('side'), pm = $('portmode');
+  const playing = st.phase !== 'lobby' && g;
+  if (st.phase === 'qual' && g && g.qual) { $('tv').classList.remove('sailing'); return renderQualTv(); }
+  $('mapbox').style.transform = '';
+  if (playing && !st.anim) maybeAnimate(g);
+  lobby.hidden = !!playing; win.hidden = st.phase !== 'end' || !!st.anim;
+  if (!st.anim) {
+    $('toks').innerHTML = playing ? g.players.map(pl => { const [x, y] = tokenPos(g, pl); return `<span class="seal tok ${pl.dest ? 'sea' : ''}" style="left:${x}%;top:${y}%;background:${tokColor(pl.id)}" title="${esc(pname(pl.id))}">${tokChar(pl.id)}</span>`; }).join('') : '';
+    $('routes').innerHTML = playing ? routesSvg(g, null) : '';
+  }
+  const tsize = `<div class="tsize small"><span class="grow muted">Text size <span id="tzval">${Math.round((ls.tvz || 1.8) * 100)}%</span></span><button data-tz="-0.2" aria-label="Smaller text">A−</button><button data-tz="0.2" aria-label="Larger text">A+</button></div>`;
+  const host = st.isOwner ? `<div class="host">${st.phase === 'lobby' ? (Object.values(st.players).some(p => p.ready && p.name) ? `<div class="small muted">Qualification rounds in Canton</div><div class="seg" style="grid-template-columns:repeat(3,1fr)">${[[3, '3 rounds'], [5, '5 rounds'], [0, 'Skip']].map(([k, n]) => `<button data-qr="${k}" class="${(ls.qrounds ?? 3) === k ? 'on' : ''}" style="min-height:34px;font-size:14px">${n}</button>`).join('')}</div><button class="dark" id="startGame">Start the game</button>` : `<button class="dark" disabled>Start the game</button><div class="small muted it">Becomes clickable when at least one player has pressed "I am ready" on their phone.</div>`) : `<button id="forceNext">Sail now, don't wait</button><div class="small muted it">Anyone who hasn't chosen a port stays where they are for a month.</div><button id="resetGame">New game (back to the lobby)</button>`}<button id="sw2" style="border-color:var(--muted);color:var(--muted)">Switch screen</button>${tsize}</div>` : `<button id="sw2">Switch screen</button>${tsize}`;
+  const ready = id => { const p = st.players[id]; return !!(p && p.order && g && p.order.month === mkey(g) && p.ready); };
+  if (!playing) {
+    pm.hidden = true;
+    const r = Object.entries(st.players).filter(([, p]) => p.name).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+    lobby.innerHTML = `<div class="sc muted" style="font-size:22px">Canton · 1760</div><h1>Sign on!</h1><div class="it muted" style="font-size:22px">Open the link on your phone and choose "Player".</div><div id="tvlobbylist">${r.map(([id, p]) => `<div class="card">${seal(p.animal)}<div style="text-align:left"><div>${esc(p.name)}</div><div class="small muted">${esc(p.house || '')} · <span style="color:${p.ready ? 'var(--green)' : 'var(--red)'}">${p.ready ? 'ready' : 'waiting'}</span>${st.online.has(id) ? '' : ' · away'}</div></div></div>`).join('')}</div>`;
+    side.innerHTML = `<h1>Taipan</h1><div class="it muted">Goal: ${E.CFG.goalKg} kg of gold in the vault in Canton.</div><div class="note">${r.length} trading ${r.length === 1 ? 'house' : 'houses'} in the book, ${r.filter(([, p]) => p.ready).length} ready.</div>${host}<details class="small"><summary>Technical</summary>${diagHtml()}</details>`;
+  } else {
+    const inPort = g.players.filter(p => !p.dest);
+    pm.hidden = !!st.anim || st.phase === 'end' || !inPort.length;
+    if (!pm.hidden) {
+      const atSea = g.players.filter(p => p.dest);
+      const greens = inPort.filter(p => ready(p.id)).length;
+      pm.innerHTML = `<div class="sc muted" style="font-size:22px">${esc(cap(monthName(g.month)))} · in port</div><h1>${greens === inPort.length ? 'The fleet is ready' : 'The merchants are trading'}</h1>
+        <div class="pmgrid">${inPort.map(pl => { const p = st.players[pl.id] || {}; const on = ready(pl.id); return `<div class="pmcard ${on ? 'on' : ''}">${lantern(on, true)}${seal(p.animal)}<div class="nm">${esc(p.name || pl.name)}</div><div class="small muted">in ${esc(E.P[pl.port].name)}</div><div class="st">${on ? 'Ready to sail' : esc(p.stepMonth === mkey(g) && p.step ? p.step : 'Arriving in port')}${st.online.has(pl.id) ? '' : ' · away'}</div></div>`; }).join('')}</div>
+        <div class="it" style="font-size:22px">${greens === inPort.length ? (goSignal(g) ? 'Hoisting the sails…' : 'All lanterns are green. Press "To new adventures!" on any phone.') : `The fleet sails when every lantern is green (${greens} of ${inPort.length}).`}</div>${greens === inPort.length && !goSignal(g) ? '<button class="main" id="tvGo" style="width:auto;padding:0 36px;text-shadow:none">To new adventures!</button>' : ''}
+        ${atSea.length ? `<div class="small muted" style="font-size:17px">At sea: ${atSea.map(pl => `${esc(pname(pl.id))}, bound for ${esc(E.P[pl.dest].name)}`).join(' · ')}</div>` : ''}`;
+    }
+    const news = (g.log || []).filter(e => (e.m === g.month && !st.anim) || e.m === g.month - 1).slice(-6).reverse();
+    side.innerHTML = `<div><div class="sc muted">Round ${g.month + 1}</div><h1>${esc(cap(monthName(g.month)))}</h1></div>
+      <section><h2>The trading houses</h2>${g.players.map(pl => { const p = st.players[pl.id] || {}; const where = pl.dest ? `at sea, bound for ${E.P[pl.dest].name}` : `in ${E.P[pl.port].name}`; return `<div class="tvp">${seal(p.animal)}<div class="grow"><div>${esc(p.name)} <span class="small muted">· ${esc(E.S[pl.ship].name.toLowerCase())}</span></div><div class="small muted">${esc(where)}</div>${pl.dest ? '' : ready(pl.id) ? `<div class="lamp g">${lantern(true)}ready to sail</div>` : `<div class="lamp y">${lantern(false)}${esc(p.stepMonth === mkey(g) && p.step ? p.step.toLowerCase() : 'in port')}</div>`}</div></div>`; }).join('')}</section>
+      <section><h2>News from the seas</h2><div class="news">${news.length ? news.map(e => `<div>${e.who ? esc(pname(e.who)) + ': ' : ''}${esc(e.text)}${e.chance != null ? ` <span class="muted">(${Math.round(e.chance * 100)}%)</span>` : ''}</div>`).join('') : '<div class="muted" style="border:0">All quiet on the seas.</div>'}</div></section>${host}`;
+    if (st.phase === 'end' && !st.anim) {
+      const ranked = [...g.players].sort((a, b) => b.gold - a.gold || E.netWorth(g, b) - E.netWorth(g, a));
+      win.innerHTML = `${seal((st.players[g.winner] || {}).animal)}<h1>${esc(pname(g.winner))} is Tai-pan!</h1><div class="it" style="font-size:24px;color:#e8c987">${esc(cap(monthName(g.month)))}, after ${g.month} months.</div><div style="display:flex;flex-direction:column;gap:8px;font-size:24px">${ranked.map((pl, i) => `<div>${i + 1}. ${esc(pname(pl.id))} · ${pl.gold} kg gold · ${fmt(pl.cash)} taels · ${esc(E.S[pl.ship].name.toLowerCase())}</div>`).join('')}</div>`;
+      win.querySelector('.seal').style.cssText += ';width:110px;height:110px;font-size:70px';
+    }
+  }
+  if ($('startGame')) $('startGame').onclick = startGame;
+  for (const b of document.querySelectorAll('[data-qr]')) b.onclick = () => { ls.qrounds = +b.dataset.qr; save(); render(); };
+  if ($('tvGo')) $('tvGo').onclick = () => { st.goLocal = mkey(g); if (st.players[st.uid]) writeMine({ go: mkey(g) }); render(); hostStep(false); };
+  if ($('forceNext')) $('forceNext').onclick = () => hostStep(true);
+  if ($('resetGame')) $('resetGame').onclick = async () => { stopAnim(); for (const id of Object.keys(st.players)) await writeDoc('players/' + id, { ...st.players[id], ready: !!st.players[id].name, order: null, step: null, stepMonth: null }); writeGame('lobby', null); };
+  $('sw2').onclick = backToStart;
+  for (const b of document.querySelectorAll('[data-tz]')) b.onclick = () => { ls.tvz = Math.round(Math.min(3, Math.max(.8, (ls.tvz || 1.8) + +b.dataset.tz)) * 10) / 10; save(); applyTvz(); };
+}
+function applyTvz() { $('tv').style.setProperty('--tvz', ls.tvz || 1.8); const l = $('tzval'); if (l) l.textContent = Math.round((ls.tvz || 1.8) * 100) + '%'; }
+
+// dashed routes for everyone at sea (or about to arrive)
+function routesSvg(g, from) {
+  const lines = [];
+  for (const pl of g.players) {
+    const prev = from && from.players.find(q => q.id === pl.id);
+    const a = pl.dest ? (pl.from || pl.port) : prev ? (prev.dest ? (prev.from || prev.port) : prev.port) : pl.port, b = pl.dest || pl.port;
+    if (a === b) continue;
+    const [x2, y2] = xy(E.P[b]);
+    lines.push(`<path d="${routeD(a, b)}" fill="none" stroke="${tokColor(pl.id)}" class="${from ? 'draw' : ''}"/><circle cx="${x2}" cy="${y2}" r=".7" fill="none" stroke="${tokColor(pl.id)}" stroke-width=".35"/>`);
+  }
+  return lines.join('');
+}
+
+// ---------- the month at sea, animated ----------
+function maybeAnimate(g) {
+  const last = st.shown; st.shown = g;
+  if (!last || last.seed !== g.seed || g.month !== last.month + 1 || st.view !== 'tv') return;
+  startAnim(last, g);
+}
+function stopAnim() { $('tv').classList.remove('sailing'); if (st.anim) { cancelAnimationFrame(st.anim.raf); st.anim = null; } $('fx').innerHTML = ''; }
+const BATTLE_KINDS = ['pirates', 'liyuen', 'prize', 'order', 'flee', 'letgo', 'volley', 'hit', 'standoff', 'lost', 'booty'];
+// The month on the TV: ships sail halfway, battles are fought live (the player decides each round),
+// then storms are replayed and the ships finish their voyages.
+function startAnim(from, to) {
+  const ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  const sp = REDUCED ? .35 : 1, tA = 2200 * sp, tC = 2200 * sp, hold = 1600 * sp;
+  const lerp = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  const pos = {};
+  for (const pl of to.players) { const q = from.players.find(x => x.id === pl.id) || pl, leg = legOf(pl) || legOf(q) || (q.port !== pl.port ? [q.port, pl.port] : null);
+    if (leg) { const f0 = q.dest ? fracOf(from, q) : 0, f1 = pl.dest ? fracOf(to, pl) : 1; pos[pl.id] = { leg, f0, fmid: (f0 + f1) / 2, f1: null }; }
+    else { const p0 = tokenPos(from, q); pos[pl.id] = { p0, mid: lerp(p0, tokenPos(to, pl), .5), end: null }; } }
+  $('portmode').hidden = true; $('winner').hidden = true; $('tv').classList.add('sailing');
+  $('routes').innerHTML = routesSvg(to, from);
+  $('toks').innerHTML = to.players.map(pl => `<span class="seal tok anim ${pl.dest || (from.players.find(x => x.id === pl.id) || {}).dest ? 'sea' : ''}" id="tok-${pl.id}" style="background:${tokColor(pl.id)}">${tokChar(pl.id)}</span>`).join('');
+  const bannerHtml = `<div id="banner"><div class="sc">${esc(cap(monthName(from.month)))} → ${esc(cap(monthName(to.month)))}</div><div class="bt">${to.players.some(pl => { const q = from.players.find(x => x.id === pl.id); return q && (q.dest || pl.dest || q.port !== pl.port); }) ? 'The fleet sails' : 'A month passes in port'}</div></div>`;
+  $('fx').innerHTML = bannerHtml;
+  const a = st.anim = { start: performance.now(), raf: 0, cur: -1, phase: 'out', live: false, groups: null, t1: 0 };
+  const place = (id, f) => { const P = pos[id], el = $('tok-' + id); if (!el) return [0, 0];
+    const [x, y] = P.leg ? routePoint(P.leg[0], P.leg[1], f <= .5 ? P.f0 + (P.fmid - P.f0) * f * 2 : P.fmid + ((P.f1 ?? P.fmid) - P.fmid) * (f - .5) * 2) : f <= .5 ? lerp(P.p0, P.mid, f * 2) : lerp(P.mid, P.end || P.mid, (f - .5) * 2);
+    el.style.left = x + '%'; el.style.top = y + '%'; return [x, y]; };
+  const frame = now => {
+    if (st.anim !== a) return;
+    const el = now - a.start, g = st.game, at = {};
+    if (a.phase === 'out') { for (const pl of to.players) at[pl.id] = place(pl.id, .5 * ease(Math.min(1, el / tA))); if (el >= tA) a.phase = 'sea'; }
+    else for (const pl of to.players) at[pl.id] = place(pl.id, a.phase === 'home' ? .5 + .5 * ease(Math.min(1, (el - a.t1) / tC)) : .5);
+    if (a.phase === 'sea') {
+      const b = g && g.month === to.month && g.battles && g.battles[0];
+      if (b) { a.live = true; liveBattle(b, at[b.pid], g); }
+      else if (g && g.month === to.month && !g.battles) { // the month is finished: replay what was not shown live, then sail home
+        const fin = g; for (const pl of fin.players) { const P = pos[pl.id]; if (P.leg) P.f1 = pl.dest ? fracOf(fin, pl) : 1; else P.end = tokenPos(fin, pl); }
+        $('routes').innerHTML = routesSvg(fin, from);
+        a.groups = [];
+        for (const pl of fin.players) {
+          const ev = (fin.log || []).filter(e => e.m === fin.month && e.who === pl.id && EV.includes(e.kind) && (!a.live || e.kind === 'storm' || e.kind === 'job'));
+          let cur = null; for (const e of ev) { if (!cur || ['pirates', 'liyuen', 'prize', 'storm', 'job'].includes(e.kind)) a.groups.push(cur = { id: pl.id, ev: [] }); cur.ev.push(e); }
+        }
+        let t = el; for (const gr of a.groups) { gr.dur = (1400 + Math.min(8, gr.ev.length) * 900) * sp; gr.t0 = t; t += gr.dur; }
+        a.t1 = t; a.phase = 'replay'; a.liveId = null; $('fx').innerHTML = a.live ? '' : bannerHtml;
+      }
+    }
+    if (a.phase === 'replay') {
+      const gi = a.groups.findIndex(gr => el >= gr.t0 && el < gr.t0 + gr.dur);
+      if (gi !== a.cur) { a.cur = gi; showEvent(gi >= 0 ? a.groups[gi] : null, at); }
+      if (gi >= 0) tickEvent(a.groups[gi], el - a.groups[gi].t0);
+      if (el >= a.t1) { a.phase = 'home'; showEvent(null, at); }
+    }
+    if (a.phase === 'home' && el >= a.t1 + tC + hold) { st.anim = null; $('tv').classList.remove('sailing'); st.shown = st.game; $('fx').innerHTML = ''; render(); setTimeout(() => hostStep(false), 1200); return; }
+    a.raf = requestAnimationFrame(frame);
+  };
+  a.raf = requestAnimationFrame(frame);
+}
+// one battle, live, on the TV
+function liveBattle(b, xy, g) {
+  const fx = $('fx'), lines = (g.log || []).filter(e => e.m === g.month && e.who === b.pid && BATTLE_KINDS.includes(e.kind));
+  const k = b.id; if (st.anim.liveId !== k) { // new battle: draw the enemy fleet around the ship
+    st.anim.liveId = k; st.anim.liveLines = 0;
+    const [x, y] = xy, n = Math.min(8, b.ships0), sail = b.kind === 'liyuen' ? '#9b2d20' : b.kind === 'prize' ? '#d8c08a' : '#1f1a14';
+    let html = '';
+    for (let i = 0; i < n; i++) { const ang = Math.PI * (.12 + .76 * (n === 1 ? .5 : i / (n - 1))), r = 7; html += `<div class="foe" id="foe${i}" style="left:${x + Math.cos(ang) * r * (x > 70 ? -1 : 1)}%;top:${y - Math.sin(ang) * r * .9}%;animation-delay:${-i * .37}s">${JUNK(sail)}</div>`; }
+    html += `<div class="ring" style="left:${x}%;top:${y}%"></div><div id="caption" class="${x < 55 ? 'r' : 'l'}"><div class="row">${seal((st.players[b.pid] || {}).animal)}<div><div class="nm">${esc(pname(b.pid))}</div><div class="small muted">${b.kind === 'liyuen' ? "meets Li Yuen's fleet" : b.kind === 'prize' ? 'goes after a prize' : 'meets pirates'}</div></div></div><div id="caplines"></div><div id="capwait" class="small it"></div></div>`;
+    fx.innerHTML = html;
+  }
+  const gr = { xy, n: Math.min(8, b.ships0) };
+  while (st.anim.liveLines < lines.length) {
+    const e = lines[st.anim.liveLines++], box = $('caplines'); if (!box) break;
+    const good = e.kind === 'booty' || (e.kind === 'job' && e.ok) || (e.kind === 'flee' && e.ok) || (e.kind === 'volley' && e.data && e.data.sunk > 0);
+    const bad = e.kind === 'lost' || (e.kind === 'hit' && e.data && e.data.dmg > 0) || (e.kind === 'flee' && !e.ok);
+    const d = document.createElement('div'); d.className = 'cl ' + (good ? 'good' : bad ? 'bad' : ''); d.innerHTML = `${esc(e.text)}${e.chance != null && !['pirates', 'liyuen', 'prize'].includes(e.kind) ? ` <span class="muted">(${Math.round(e.chance * 100)}%)</span>` : ''}`; box.appendChild(d);
+    while (box.children.length > 6) box.firstChild.remove();
+    if (e.kind === 'volley' || (e.kind === 'hit' && e.data && e.data.dmg > 0)) puff(gr, e.kind);
+  }
+  const sunk = Math.min(gr.n, b.ships0 - b.ships); for (let i = 0; i < sunk; i++) { const f = $('foe' + (gr.n - 1 - i)); if (f && !f.classList.contains('sunk')) f.classList.add('sunk'); }
+  const w = $('capwait'); if (w) { const d = st.players[b.pid] || {}, answered = d.battle && d.battle.id === b.id && d.battle.round === b.round; const left = Math.max(0, Math.ceil((BATTLE_WAIT - (Date.now() - (b.askedAt || Date.now()))) / 1000)); w.textContent = answered ? 'Orders received…' : `Waiting for ${pname(b.pid)}'s orders… ${left} s (then the captain decides)`; }
+}
+function showEvent(gr, at) {
+  const fx = $('fx'); const banner = $('banner'); fx.innerHTML = ''; if (banner && !gr) fx.appendChild(banner);
+  if (!gr) return;
+  const [x, y] = at[gr.id], first = gr.ev[0];
+  const kind = ['liyuen', 'storm', 'job', 'prize'].includes(first.kind) ? first.kind : 'pirates';
+  const n = kind === 'storm' || kind === 'job' ? 0 : Math.min(6, (first.data && first.data.ships) || 3);
+  let html = '';
+  if (kind === 'storm') html += `<div class="foe storm" style="left:${x}%;top:${y - 6}%">${STORM}</div>`;
+  for (let i = 0; i < n; i++) { const ang = Math.PI * (.15 + .7 * (n === 1 ? .5 : i / (n - 1))), r = 6.5; html += `<div class="foe" id="foe${i}" style="left:${x + Math.cos(ang) * r * (x > 70 ? -1 : 1)}%;top:${y - Math.sin(ang) * r * .9}%;animation-delay:${-i * .37}s">${JUNK(kind === 'liyuen' ? '#9b2d20' : kind === 'prize' ? '#d8c08a' : '#1f1a14')}</div>`; }
+  html += `<div class="ring" style="left:${x}%;top:${y}%"></div>`;
+  const right = x < 55;
+  html += `<div id="caption" class="${right ? 'r' : 'l'}"><div class="row">${seal((st.players[gr.id] || {}).animal)}<div><div class="nm">${esc(pname(gr.id))}</div><div class="small muted">${kind === 'storm' ? 'caught in a storm' : kind === 'job' ? 'works in port' : kind === 'prize' ? 'goes after a prize' : kind === 'liyuen' ? "meets Li Yuen's fleet" : 'meets pirates'}</div></div></div><div id="caplines"></div></div>`;
+  fx.innerHTML = html; gr.shownLines = 0; gr.sunk = 0; gr.n = n; gr.xy = [x, y];
+}
+function tickEvent(gr, el) {
+  const k = Math.min(gr.ev.length, Math.floor((el - 600 * (REDUCED ? .35 : 1)) / (900 * (REDUCED ? .35 : 1))) + 1);
+  while (gr.shownLines < k) {
+    const e = gr.ev[gr.shownLines++], box = $('caplines'); if (!box) return;
+    const good = e.kind === 'booty' || (e.kind === 'job' && e.ok) || (e.kind === 'flee' && e.ok) || (e.kind === 'volley' && e.data && e.data.sunk > 0);
+    const bad = e.kind === 'lost' || e.kind === 'storm' || (e.kind === 'job' && !e.ok) || (e.kind === 'hit' && e.data && e.data.dmg > 0) || (e.kind === 'flee' && !e.ok);
+    const d = document.createElement('div'); d.className = 'cl ' + (good ? 'good' : bad ? 'bad' : '');
+    d.innerHTML = `${esc(e.text)}${e.chance != null ? ` <span class="muted">(${Math.round(e.chance * 100)}%)</span>` : ''}`; box.appendChild(d);
+    if (e.kind === 'volley' || (e.kind === 'hit' && e.data && e.data.dmg > 0)) puff(gr, e.kind);
+    if (e.kind === 'volley' && e.data && e.data.sunk) for (let i = 0; i < e.data.sunk && gr.sunk < gr.n; i++) { const f = $('foe' + (gr.n - 1 - gr.sunk++)); if (f) f.classList.add('sunk'); }
+    if ((e.kind === 'flee' && e.ok) || e.kind === 'lost') document.querySelectorAll('#fx .foe:not(.storm)').forEach(f => f.classList.add('gone'));
+  }
+}
+function puff(gr, kind) {
+  const fx = $('fx'), spots = [];
+  if (kind === 'volley') { spots.push([gr.xy[0], gr.xy[1], 'flash']); document.querySelectorAll('#fx .foe:not(.sunk):not(.gone):not(.storm)').forEach((f, i) => { if (i < 4) spots.push([parseFloat(f.style.left), parseFloat(f.style.top), 'puff']); }); }
+  else spots.push([gr.xy[0] + 1, gr.xy[1] - 1, 'puff'], [gr.xy[0] - 1.2, gr.xy[1] + .6, 'puff']);
+  spots.forEach(([x, y, c], i) => { const p = document.createElement('div'); p.className = c; p.style.left = x + '%'; p.style.top = y + '%'; p.style.animationDelay = i * 90 + 'ms'; fx.appendChild(p); setTimeout(() => p.remove(), 1200); });
+}
+
+// ===== qualification rounds in Canton =====
+const qkey = g => `${g.seed}:q${g.qual.round}`;
+const REVEAL_EACH = 2600;
+const revealMs = g => g.qual && g.qual.last ? 1200 + g.qual.last.results.length * REVEAL_EACH : 0;
+const RISKQ = [['safe', 'var(--green)'], ['some risk', 'var(--gold)'], ['high risk', 'var(--red)']];
+function renderQualPhone(head, body, foot) {
+  const g = st.game, q = g.qual, pl = me(g), mine = st.players[st.uid] || {};
+  const lastMine = q.last && q.last.results.find(r => r.pid === st.uid);
+  head.innerHTML = `<div class="row"><div class="grow"><div class="small muted sc">Canton · ${q.round >= q.rounds ? 'qualified' : `round ${q.round + 1} of ${q.rounds}`}</div><h1>${q.round >= q.rounds ? 'Your junk awaits' : esc(E.qualPlace(g).name)}</h1></div><div style="text-align:right"><div class="small muted sc">Saved</div><div style="font-family:'Pirata One',serif;font-size:30px">${fmt(pl.cash)}</div><div class="small muted">taels</div></div></div>`;
+  const lastHtml = lastMine ? `<div class="card" style="border-color:${lastMine.ok ? 'var(--green)' : 'var(--red)'}"><div class="small muted sc">Last round</div><div>${esc(lastMine.text)}</div><div class="small muted">${Math.round(lastMine.p * 100)}% chance${lastMine.auto ? ' · you did not choose, so you took the first job' : ''}</div></div>` : '';
+  if (q.done || q.round >= q.rounds) {
+    body.innerHTML = lastHtml + `<div class="note">Every merchant gets a junk and ${E.QBASE} taels. Your savings come on top. Watch the TV…</div>`;
+    foot.innerHTML = ''; return;
+  }
+  const place = E.qualPlace(g), key = qkey(g), picked = mine.qpick && mine.qpick.key === key ? mine.qpick : null;
+  if (!st.qdraft || st.qdraft.key !== key) st.qdraft = { key, job: picked ? picked.job : null, opt: picked ? picked.opt : null };
+  const d = st.qdraft;
+  body.innerHTML = lastHtml + `<div class="it muted">${esc(place.sub)}</div><h2>Choose a job tonight</h2>` + place.jobs.map(j => `<div class="card job ${d.job === j.id ? 'on' : ''}"><div class="row small"><b class="sc" style="color:${RISKQ[j.tier][1]}">${RISKQ[j.tier][0]}</b><span class="grow"></span><span>${j.pay[0]}–${j.pay[1]} taels</span></div><div>${esc(j.name)}</div>
+      ${j.opts ? `<div class="choices">${j.opts.map(o => `<button data-qjob="${j.id}" data-qopt="${o.id}" class="${d.job === j.id && d.opt === o.id ? 'on' : ''}" ${picked ? 'disabled' : ''}>${esc(o.label)}${o.cost ? ` (−${o.cost} taels)` : ''} · ${Math.round(o.p * 100)}%</button>`).join('')}</div>` : `<button data-qjob="${j.id}" class="${d.job === j.id ? 'on' : ''}" ${picked ? 'disabled' : ''}>${d.job === j.id ? 'Chosen' : 'Choose'} · ${Math.round(j.p * 100)}% chance</button>`}
+      <div class="small muted it">If it goes wrong: ${esc(j.fail)}</div></div>`).join('') + `<div class="small muted it">After ${q.rounds} rounds everyone gets a junk and ${E.QBASE} taels. What you save comes on top: your first cargo and guns.</div>`;
+  const waiting = g.players.filter(p => { const x = st.players[p.id]; return !(x && x.qpick && x.qpick.key === key); }).map(p => pname(p.id));
+  foot.innerHTML = picked
+    ? `<button class="main" id="qunpick" style="background:var(--ink)">Change my mind</button><div class="small muted it" style="text-align:center">${waiting.length ? 'Waiting for ' + esc(waiting.join(', ')) : 'Everyone has chosen. Watch the TV!'}</div>`
+    : `<button class="main" id="qpick" ${d.job ? '' : 'disabled'}>${d.job ? 'Take the job' : 'Choose a job above'}</button><div class="small muted it" style="text-align:center">The outcome is shown on the TV when everyone has chosen.</div>`;
+  for (const b of body.querySelectorAll('[data-qjob]')) b.onclick = () => { const j = place.jobs.find(x => x.id === b.dataset.qjob); d.job = j.id; d.opt = b.dataset.qopt || null; if (j.opts && !d.opt) d.opt = j.opts[0].id; render(); };
+  if ($('qpick')) $('qpick').onclick = () => { writeMine({ qpick: { key, job: d.job, opt: d.opt } }); render(); hostStep(false); };
+  if ($('qunpick')) $('qunpick').onclick = () => writeMine({ qpick: null });
+}
+function renderQualTv() {
+  const g = st.game, q = g.qual, pm = $('portmode'), side = $('side');
+  $('tvlobby').hidden = true; $('winner').hidden = true; $('toks').innerHTML = ''; $('routes').innerHTML = ''; $('fx').innerHTML = '';
+  const [cx, cy] = xy(E.P.kanton); const mb = $('mapbox'); mb.style.transformOrigin = `${cx}% ${cy}%`; mb.style.transform = 'scale(3.2)';
+  pm.hidden = false;
+  const since = Date.now() - (q.at || 0), revealing = q.last && since < revealMs(g);
+  if (revealing || q.done) {
+    const shown = q.done && !revealing ? q.last.results.length : Math.max(0, Math.floor((since - 600) / REVEAL_EACH) + 1);
+    const lastPlace = E.QUAL.find(x => x.id === q.last.place);
+    pm.innerHTML = `<div class="sc muted" style="font-size:16px">Round ${q.last.round + 1} of ${q.rounds} · ${esc(lastPlace.name)}</div><h1>${q.done && !revealing ? 'The junks are ready' : 'How did it go?'}</h1>
+      <div class="pmgrid">${q.last.results.slice(0, shown).map(r => `<div class="pmcard qres ${r.ok ? 'on' : 'bad'}">${seal((st.players[r.pid] || {}).animal)}<div class="nm">${esc(pname(r.pid))}</div><div class="small">${esc(r.job)}${r.opt ? ` · ${esc(r.opt.toLowerCase())}` : ''}</div><div class="small muted">${Math.round(r.p * 100)}% chance</div><div class="st">${r.ok ? `+${fmt(r.delta)} taels` : r.delta ? `${fmt(r.delta)} taels` : 'Nothing'}</div></div>`).join('')}</div>
+      ${q.done && !revealing ? `<div class="it" style="font-size:17px">Every merchant gets a junk and ${E.QBASE} taels, plus what they saved. To sea!</div>` : ''}`;
+  } else {
+    const place = E.qualPlace(g), key = qkey(g);
+    const chosen = id => { const x = st.players[id]; return !!(x && x.qpick && x.qpick.key === key); };
+    const n = g.players.filter(p => chosen(p.id)).length;
+    pm.innerHTML = `<div class="sc muted" style="font-size:16px">Canton · qualification round ${q.round + 1} of ${q.rounds}</div><h1>${esc(place.name)}</h1><div class="it" style="font-size:17px;max-width:640px">${esc(place.sub)}</div>
+      <div class="pmgrid">${g.players.map(pl => { const on = chosen(pl.id), p = st.players[pl.id] || {}; return `<div class="pmcard ${on ? 'on' : ''}">${lantern(on, true)}${seal(p.animal)}<div class="nm">${esc(p.name || pl.name)}</div><div class="st">${on ? 'Has chosen' : 'Choosing a job'}</div></div>`; }).join('')}</div>
+      <div class="it" style="font-size:17px">${q.round === 0 ? 'Everyone starts at the bottom, in Canton. Do you have what it takes to even get out to sea?' : `The night's work begins when all have chosen (${n} of ${g.players.length}).`}</div>`;
+  }
+  side.innerHTML = `<div><div class="sc muted">Canton · 1760</div><h1>Qualification</h1></div><section><h2>The hopefuls</h2>${g.players.map(pl => `<div class="tvp">${seal((st.players[pl.id] || {}).animal)}<div class="grow"><div>${esc(pname(pl.id))}</div><div class="small muted">${esc((st.players[pl.id] || {}).house || '')}</div></div></div>`).join('')}</section>
+    ${st.isOwner ? `<div class="host"><button id="forceQual">Go on without waiting</button><button id="resetGame">New game (back to the lobby)</button><button id="sw2" style="border-color:var(--muted);color:var(--muted)">Switch screen</button></div>` : '<button id="sw2">Switch screen</button>'}`;
+  if ($('forceQual')) $('forceQual').onclick = () => hostStep(true);
+  if ($('resetGame')) $('resetGame').onclick = async () => { stopAnim(); for (const id of Object.keys(st.players)) await writeDoc('players/' + id, { ...st.players[id], ready: !!st.players[id].name, order: null, qpick: null, step: null, stepMonth: null }); writeGame('lobby', null); };
+  $('sw2').onclick = backToStart;
+  clearTimeout(st.qtick); if (revealing) st.qtick = setTimeout(render, 500);
+}
+function hostQual(force) {
+  const g = st.game, q = g.qual; if (!q) return;
+  clearTimeout(st.qhost);
+  const wait = revealMs(g) - (Date.now() - (q.at || 0));
+  if (wait > 0) { st.qhost = setTimeout(() => hostStep(false), wait + 100); return; } // let the TV show the results first
+  if (q.round >= q.rounds) { // all rounds done: hand out the junks
+    if (!q.done) { const next = clone(g); E.finishQual(next); next.qual.at = Date.now(); st.busy = true; writeGame('qual', next).then(() => { st.busy = false; render(); hostStep(false); }); return; }
+    if (Date.now() - q.at < 4000) { st.qhost = setTimeout(() => hostStep(false), 4100 - (Date.now() - q.at)); return; }
+    st.busy = true; const next = clone(g); delete next.qual.last; writeGame('play', next).then(() => { st.busy = false; st.shown = null; render(); }); return;
+  }
+  const key = qkey(g), picks = {};
+  for (const p of g.players) { const d = st.players[p.id]; if (d && d.qpick && d.qpick.key === key) picks[p.id] = d.qpick; }
+  if (!force && Object.keys(picks).length < g.players.length) return;
+  st.busy = true; const next = clone(g); E.qualRound(next, picks); next.qual.at = Date.now();
+  writeGame('qual', next).then(() => { st.busy = false; render(); hostStep(false); });
+}
+
+// ---------- the host computes ----------
+function startGame() {
+  const ps = Object.entries(st.players).filter(([, p]) => p.ready && p.name).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+  const game = E.newGame({ seed: (Date.now() % 1e9) | 0, players: ps.map(([id, p]) => ({ id, name: p.name })) });
+  st.shown = null; stopAnim();
+  const rounds = ls.qrounds ?? 3;
+  if (rounds > 0) { E.startQual(game, rounds); game.qual.at = Date.now(); writeGame('qual', game); } else writeGame('play', game);
+}
+const BATTLE_WAIT = 30000, ROUND_GAP = 2400;
+function hostStep(force) {
+  if (!st.isOwner || (st.view !== 'tv' && (st.view !== 'phone' || st.tvOpen)) || !st.game || st.busy) return;
+  if (st.phase === 'qual') return hostQual(force);
+  if (st.phase !== 'play') return;
+  const g = st.game;
+  if (g.battles && g.battles.length) return hostBattle(force);
+  if (st.anim) return;
+  const inPort = g.players.filter(p => !p.dest);
+  const ready = p => { const d = st.players[p.id]; return d && d.ready && d.order && d.order.month === mkey(g); };
+  if (!force && inPort.some(p => !ready(p))) return;
+  if (!force && inPort.length && !goSignal(g)) return; // wait for someone to give the signal
+  if (!force && !inPort.length && Date.now() - (st.lastAdvance || 0) < 2500) { setTimeout(() => hostStep(false), 2600); return; }
+  st.busy = true; st.lastAdvance = Date.now();
+  const next = clone(g);
+  for (const p of inPort) { const d = st.players[p.id]; if (ready(p)) applyOrder(next, p.id, d.order, g); }
+  for (const p of next.players) { const d = st.players[p.id]; if (p.dest && d && d.hunt && d.hunt.month === mkey(g)) p.hunt = !!d.hunt.on; } // changed at sea
+  if (next.winner) E.advance(next, E.captainChoice);
+  else { E.startMonth(next);
+    for (const p of inPort) { const d = st.players[p.id], o = d && d.order; if (ready(p) && o.dest === 'stay' && o.job && E.jobsFor(g, p.id).some(j => j.id === o.job.id)) E.work(next, p.id, o.job.id, o.job.opt); } if (next.battles.length) next.battles[0].askedAt = Date.now(); else E.finishMonth(next); }
+  const phase = next.winner ? 'end' : 'play';
+  writeGame(phase, next).then(() => { st.busy = false; render(); hostStep(false); });
+}
+// a battle is under way: wait for the player's orders (or the clock), then play one round
+function hostBattle(force) {
+  const g = st.game, b = g.battles[0], d = st.players[b.pid] || {};
+  const ans = d.battle && d.battle.id === b.id && d.battle.round === b.round ? d.battle.choice : null;
+  const waited = Date.now() - (b.askedAt || 0);
+  clearTimeout(st.battleTimer);
+  if (!force && waited < ROUND_GAP) { st.battleTimer = setTimeout(() => hostStep(false), ROUND_GAP - waited + 50); return; }
+  if (!ans && !force && waited < BATTLE_WAIT) { st.battleTimer = setTimeout(() => hostStep(false), BATTLE_WAIT - waited + 50); return; }
+  st.busy = true;
+  const next = clone(g), pl = next.players.find(p => p.id === b.pid);
+  E.battleRound(next, ans || E.captainChoice(pl, next.battles[0]), ans ? 'player' : 'captain');
+  if (next.battles.length) next.battles[0].askedAt = Date.now(); else E.finishMonth(next);
+  writeGame('play', next).then(() => { st.busy = false; render(); hostStep(false); });
+}
+
+// ---------- connection ----------
+function presence() { if (st.room && st.uid) try { st.room.presence({ uid: st.uid, role: st.view, tab: TAB }); } catch (e) {} }
+async function boot() {
+  const c = window.claude; if (!c || !c.use) { render(); return; }
+  c.use('user').then(async u => {
+    if (!u) return;
+    try { st.uid = await u.id(); } catch (e) {}
+    try { st.isOwner = !!(await u.isOwner()); } catch (e) {}
+    try { st.canWrite = await u.can('data.write'); } catch (e) {}
+    try { const m = await u.me(); if (m && m.name && !ls.name) { ls.name = m.name.split(' ')[0]; save(); } } catch (e) {}
+    presence(); render();
+  });
+  c.use('db').then(db => {
+    st.db = db; render(); if (!db) return;
+    db.collection('players').onSnapshot(snap => { const next = {}; for (const d of snap.docs) next[d.id] = d.data(); st.players = next; render(); hostStep(false); }, () => {});
+    db.doc('game/state').onSnapshot(snap => {
+      const d = snap.exists ? snap.data() : null;
+      const prevMonth = st.game ? st.game.month : null;
+      st.phase = d ? d.phase : 'lobby'; st.game = d && d.game ? clone(d.game) : null;
+      if (st.view === 'phone' && st.game && prevMonth !== null && st.game.month !== prevMonth) { const mineNews = st.game.log.filter(e => e.m === st.game.month && e.who === st.uid); if (mineNews.length) toast(mineNews[mineNews.length - 1].text); }
+      render(); hostStep(false);
+    }, () => {});
+  });
+  c.use('room').then(room => {
+    st.room = room; if (!room) return;
+    room.onPeers(peers => { const list = Array.isArray(peers) ? peers : (peers && Array.isArray(peers.peers) ? peers.peers : []); st.tvOpen = list.some(p => p && p.presence && p.presence.role === 'tv' && p.presence.tab !== TAB); st.online = new Set(list.map(p => p && p.presence && p.presence.uid).filter(Boolean)); render(); });
+    presence(); render();
+  });
+}
+// ===== How to play: a guided tour of the game, on the TV (with the sea chart) and on the phone (as cards) =====
+// Shown only on the device that opened it; nothing is written to the shared game.
+
+const TOUR_MS = REDUCED ? 14000 : 10000;
+const TOUR = [
+  { id: 'title', zoom: null,
+    title: 'Taipan!', sub: 'South China Sea · 1760',
+    text: () => `Up to six merchant houses race to become <b>tai-pan</b>, the greatest trader on the China coast. The first to fill the vault in Canton with <b>${E.CFG.goalKg} kg of gold</b> wins.`,
+    art: () => `<div class="tseals">${ANIMALS.map(a => `<span class="seal" style="background:${a[3]}">${a[1]}</span>`).join('')}</div><div class="small muted it">A tribute to the 1982 classic by Art Canfil.</div>` },
+  { id: 'qual', zoom: ['kanton', 3.2],
+    title: 'Everyone starts at the bottom', sub: 'The qualification rounds',
+    text: () => `No ship, no money. For three nights you work in Canton: carry cargo at Whampoa, run dice in Hog Lane, or sail one night with a pirate captain. Safe jobs pay little; risky ones can cost you half your savings. What you save, plus ${E.QBASE} taels and a junk, is your start.`,
+    art: () => tourJobs() },
+  { id: 'ports', zoom: null,
+    title: 'Thirteen ports', sub: 'Buy cheap, sell dear',
+    text: () => `Every port has goods it sells cheap and goods it pays well for. Tea is cheap in Canton, pepper in Calicut, nutmeg in Banda, opium in Calcutta. Prices drift every month, and now and then a port runs short and prices jump.`,
+    art: () => `<div class="tgoods">${E.GOODS.map(g => `<span>${esc(g.name)} <b>~${g.base}</b></span>`).join('')}</div><div class="small muted">Typical taels per chest. A junk holds 20 chests.</div>` },
+  { id: 'month', zoom: null,
+    title: 'A month in port', sub: 'On your phone',
+    text: () => `Each month your phone walks you through four stops: the <b>tavern</b>, the <b>market</b>, the <b>shipyard</b>, and <b>departure</b>. Skip what you don't need. Your lantern on the TV turns green when you're done.`,
+    art: () => `<div class="tsteps"><span>Tavern</span>›<span>Market</span>›<span>Shipyard</span>›<span>Departure</span></div><div class="tlanterns" id="tlant">${[0, 1, 2, 3].map(() => lantern(false, true)).join('')}</div>` },
+  { id: 'tavern', zoom: null,
+    title: 'The tavern', sub: 'Ears are cheap. Mouths cost a drink.',
+    text: () => `Every port has its tavern and its keeper. Buy a stranger a drink and you hear where prices are high or where pirates lurk. A few drinks make the story more reliable; too many and they start making things up. The keeper sells insider deals too.`,
+    art: () => `<div class="row" style="gap:14px;align-items:center;justify-content:center">${signboard(TAVERNS.macao[2], TAVERNS.macao[0])}<div class="folk" style="text-align:center">${portrait({ ...KEEPERS.macao, n: TAVERNS.macao[1] }, 92)}<div class="nm">${esc(TAVERNS.macao[1])}</div></div></div>` },
+  { id: 'sail', zoom: null, route: ['kanton', 'batavia'],
+    title: 'To new adventures!', sub: 'The voyage',
+    text: () => `Pick a destination. When every lantern is green, press <b>To new adventures!</b> and the fleet sails across the TV. A voyage takes one month or more, depending on distance and your ship.`,
+    art: () => `<div class="small muted it">Canton to Batavia: ${E.travelMonths('kanton', 'batavia', 'djonk')} months in a junk.</div>` },
+  { id: 'battle', zoom: 'mid', route: ['kanton', 'batavia'], battle: true,
+    title: 'Pirates!', sub: "And Li Yuen's war junks",
+    text: () => `The sea is not safe. Every round of a battle, your phone asks: <b>Fight</b> or <b>Flee</b>? If you don't answer within 30 seconds, your captain decides. Guns sink ships, and sunk ships pay booty. Pay Li Yuen for protection, or meet his fleet.`,
+    art: () => `<div class="tbtns"><span class="f">Fight</span><span>Flee</span></div>` },
+  { id: 'work', zoom: null,
+    title: 'Never sit idle', sub: 'Jobs in port, prizes at sea',
+    text: () => `Staying in port? Take a job: safe work on the docks, or smuggling silver past the customs boat. At sea you can <b>hunt for prizes</b>: fat merchant junks with cash and cargo, but more pirates find you too.`,
+    art: () => tourJobs(true) },
+  { id: 'gold', zoom: ['kanton', 2.4], vault: true,
+    title: 'Gold in the vault', sub: 'How to win',
+    text: () => `Profits become gold in the vault in Canton, at the day's gold price. Buy a bigger ship along the way: junk, lorcha, brig, and the mighty East Indiaman. The first house with ${E.CFG.goalKg} kg in the vault is tai-pan.`,
+    art: () => `<div class="tvault"><i id="tvaultbar"></i></div><div class="tships">${E.SHIPS.map(s => `<span>${esc(s.name)}<br><b>${s.cargo}</b> chests</span>`).join('')}</div>` },
+  { id: 'join', zoom: null,
+    title: 'Sign on', sub: 'Ready, merchant?',
+    text: () => `Open the game on your phone, write your name in the harbour master's book, and pick an emblem. When everyone has signed on, the host starts the game.`,
+    art: () => `<div class="tseals">${ANIMALS.map(a => `<span class="seal" style="background:${a[3]}">${a[1]}</span>`).join('')}</div>` }
+];
+function tourJobs(work) {
+  const jobs = work ? [['Mend nets', 'safe', 'var(--green)'], ['Escort a boat', 'some risk', 'var(--gold)'], ['Smuggle silver', 'high risk', 'var(--red)']]
+    : [['Carry cargo', 'safe', 'var(--green)'], ['Taste tea', 'some risk', 'var(--gold)'], ['A night with pirates', 'high risk', 'var(--red)']];
+  return `<div class="tjobs">${jobs.map(([n, r, c]) => `<span style="border-color:${c}">${n}<br><i style="color:${c}">${r}</i></span>`).join('')}</div>`;
+}
+
+// ---------- TV ----------
+function openTour(i = 0) {
+  st.tour = { i, t0: performance.now() };
+  $('tv').classList.add('touring', 'sailing');
+  let el = $('tour'); if (!el) { el = document.createElement('div'); el.id = 'tour'; $('mapwrap').appendChild(el); const fx = document.createElement('div'); fx.id = 'tourfx'; $('mapbox').appendChild(fx); }
+  tourScene();
+  const step = now => { if (!st.tour) return; tourTick(now); st.tour.raf = requestAnimationFrame(step); };
+  st.tour.raf = requestAnimationFrame(step);
+  document.addEventListener('keydown', tourKeys);
+}
+function closeTour() {
+  if (!st.tour) return; cancelAnimationFrame(st.tour.raf); st.tour = null;
+  $('tv').classList.remove('touring', 'sailing'); $('tour').innerHTML = ''; $('tourfx').innerHTML = ''; $('mapbox').style.transform = '';
+  document.removeEventListener('keydown', tourKeys); render();
+}
+function tourKeys(e) { if (e.key === 'Escape') closeTour(); if (e.key === 'ArrowRight') tourGo(1); if (e.key === 'ArrowLeft') tourGo(-1); }
+function tourGo(d) { const n = st.tour.i + d; if (n < 0) return; if (n >= TOUR.length) return closeTour(); st.tour.i = n; st.tour.t0 = performance.now(); tourScene(); }
+function tourScene() {
+  const s = TOUR[st.tour.i], mb = $('mapbox');
+  if (!s.zoom) { mb.style.transform = ''; }
+  else { const [cx, cy] = s.zoom === 'mid' ? routePoint(...s.route, .42) : xy(E.P[s.zoom[0]]); mb.style.transformOrigin = `${cx}% ${cy}%`; mb.style.transform = `scale(${s.zoom === 'mid' ? 2.6 : s.zoom[1]})`; }
+  const fx = $('tourfx'); let html = '';
+  if (s.id === 'ports') html = E.PORTS.map((p, k) => { const [x, y] = xy(p); return `<div class="tport" style="left:${x}%;top:${y}%;animation-delay:${k * .35}s"><span>${esc(p.name)}</span></div>`; }).join('');
+  if (s.id === 'qual' || s.id === 'gold') { const [x, y] = xy(E.P.kanton); html = `<div class="ring" style="left:${x}%;top:${y}%"></div>`; }
+  if (s.route) html += `<svg class="troute" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="${routeD(...s.route)}" pathLength="1"/></svg><div class="tship" id="tship">${JUNK('#efe0b8')}</div>`;
+  if (s.battle) { const [x, y] = routePoint(...s.route, .42); for (let i = 0; i < 4; i++) { const ang = Math.PI * (.15 + .7 * i / 3); html += `<div class="foe" id="tfoe${i}" style="left:${x + Math.cos(ang) * 6}%;top:${y - Math.sin(ang) * 5.4}%;animation-delay:${-i * .37}s">${JUNK('#1f1a14')}</div>`; } html += `<div class="ring" style="left:${x}%;top:${y}%"></div>`; }
+  fx.innerHTML = html; fx.dataset.scene = s.id; st.tour.fired = 0;
+  const big = s.id === 'title';
+  $('tour').innerHTML = `<div class="tcard ${big ? 'big' : ''} ${s.id === 'battle' ? 'side' : ''}"><div class="sc muted">${esc(s.sub)}</div><h1>${esc(s.title)}</h1><p>${s.text()}</p>${s.art()}</div>
+    <div class="tnav"><button id="tprev" ${st.tour.i === 0 ? 'disabled' : ''} aria-label="Previous">‹</button><div class="tdots">${TOUR.map((_, k) => `<i class="${k === st.tour.i ? 'on' : k < st.tour.i ? 'done' : ''}" data-ti="${k}"></i>`).join('')}</div><button id="tnext" aria-label="Next">${st.tour.i === TOUR.length - 1 ? 'Done' : '›'}</button><button id="tclose" aria-label="Close the tour">Close</button><div class="tprog"><i id="tprog"></i></div></div>`;
+  $('tprev').onclick = () => tourGo(-1); $('tnext').onclick = () => tourGo(1); $('tclose').onclick = closeTour;
+  for (const d of document.querySelectorAll('#tour [data-ti]')) d.onclick = () => tourGo(+d.dataset.ti - st.tour.i);
+}
+function tourTick(now) {
+  const s = TOUR[st.tour.i], el = now - st.tour.t0, f = Math.min(1, el / TOUR_MS);
+  const pr = $('tprog'); if (pr) pr.style.width = f * 100 + '%';
+  if (s.route) { const t = s.battle ? .42 : Math.min(1, el / (TOUR_MS * .8)), [x, y] = routePoint(...s.route, t), sh = $('tship'); if (sh) { sh.style.left = x + '%'; sh.style.top = y + '%'; } }
+  if (s.id === 'month') { const n = Math.floor(el / 1700); const ls = document.querySelectorAll('#tlant .lantern'); ls.forEach((l, k) => { l.classList.toggle('g', k < n); l.classList.toggle('y', k >= n); }); }
+  if (s.id === 'gold') { const b = $('tvaultbar'); if (b) b.style.width = Math.min(100, 8 + el / TOUR_MS * 110) + '%'; }
+  if (s.battle && !REDUCED) { const k = Math.floor((el - 1200) / 1500); while (st.tour.fired <= k && st.tour.fired < 6) { tourVolley(st.tour.fired); st.tour.fired++; } }
+  if (el >= TOUR_MS) tourGo(1);
+}
+function tourVolley(k) {
+  const fx = $('tourfx'), [x, y] = routePoint(...TOUR.find(s => s.battle).route, .42), alive = [...fx.querySelectorAll('.foe:not(.sunk)')];
+  const spots = k % 2 === 0 ? [[x, y, 'flash'], ...alive.slice(0, 3).map(f => [parseFloat(f.style.left), parseFloat(f.style.top), 'puff'])] : [[x + 1, y - 1, 'puff']];
+  spots.forEach(([a, b, c], i) => { const p = document.createElement('div'); p.className = c; p.style.left = a + '%'; p.style.top = b + '%'; p.style.animationDelay = i * 90 + 'ms'; fx.appendChild(p); setTimeout(() => p.remove(), 1200); });
+  if (k % 2 === 0 && alive.length) setTimeout(() => alive[alive.length - 1].classList.add('sunk'), 500);
+}
+
+// ---------- phone: the same story as swipeable cards ----------
+function openPhoneTour() {
+  let el = $('ptour'); if (!el) { el = document.createElement('div'); el.id = 'ptour'; document.body.appendChild(el); }
+  el.hidden = false;
+  el.innerHTML = `<div class="ptrack" id="ptrack">${TOUR.map((s, k) => `<section class="pcard"><div class="sc muted">${k + 1} of ${TOUR.length} · ${esc(s.sub)}</div><h1>${esc(s.title)}</h1><p>${s.text()}</p>${s.art()}</section>`).join('')}</div>
+    <div class="pnav"><div class="tdots" id="pdots">${TOUR.map((_, k) => `<i class="${k ? '' : 'on'}"></i>`).join('')}</div><button id="pclose" class="dark">Close</button></div>`;
+  const tr = $('ptrack');
+  tr.onscroll = () => { const k = Math.round(tr.scrollLeft / tr.clientWidth); [...$('pdots').children].forEach((d, i) => d.className = i === k ? 'on' : i < k ? 'done' : ''); };
+  $('pclose').onclick = () => { el.hidden = true; };
+}
+
+// ---------- the buttons that open it ----------
+{
+  const tv0 = renderTv, ph0 = renderPhoneLobby;
+  renderTv = function () { // keep the tour's zoom while it runs, and offer it in the lobby
+    if (st.tour) { const t = $('mapbox').style.transform; tv0(); $('mapbox').style.transform = t; $('tv').classList.add('sailing'); return; }
+    tv0();
+    if (st.phase === 'lobby' && window.tpRoom && window.tpRoom() && !$('joinInfo')) { // outside Claude: how the others get in
+      const url = location.origin + location.pathname, d = document.createElement('div'); d.id = 'joinInfo'; d.className = 'card';
+      const hk = window.tpHostKey && window.tpHostKey();
+      d.innerHTML = `<div class="small muted sc">Join on your phone</div><div style="font-size:15px;word-break:break-all">${esc((url + '?g=' + window.tpRoom()).replace(/^https?:\/\//, ''))}</div><div class="small muted">Game code</div><div style="font-family:'Pirata One',serif;font-size:40px;letter-spacing:.12em;line-height:1">${esc(window.tpRoom())}</div>${hk && st.isOwner ? `<details class="small" style="margin-top:6px"><summary>Host link for your own phone</summary><div style="word-break:break-all;user-select:all">${esc(url + '?g=' + window.tpRoom() + '&host=' + hk)}</div></details>` : ''}`;
+      const side = $('side'); side.insertBefore(d, side.children[1] || null); }
+    if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
+  };
+  renderPhoneLobby = function (head, body, foot) {
+    ph0(head, body, foot);
+    if (!$('openPTour')) { const b = document.createElement('button'); b.id = 'openPTour'; b.textContent = 'How to play'; b.style.cssText = 'width:100%;margin:10px 0'; b.onclick = openPhoneTour; body.insertBefore(b, body.firstChild); }
+  };
+}
+
+applyTvz();
+boot();
+}
