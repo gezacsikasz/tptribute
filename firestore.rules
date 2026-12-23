@@ -26,6 +26,10 @@ service cloud.firestore {
         allow read: if signedIn();
         allow write: if signedIn() && isHost(room);
       }
+      match /presence/{tab} {
+        allow read: if signedIn();
+        allow write: if signedIn();
+      }
       match /players/{uid} {
         allow read: if signedIn();
         allow write: if signedIn() && (uid == request.auth.uid || isHost(room));

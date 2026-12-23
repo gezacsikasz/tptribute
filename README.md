@@ -22,18 +22,18 @@ No accounts are needed: players are signed in anonymously.
 | `index.html` | The page and all styles |
 | `engine.js` | The game rules: prices, voyages, battles, jobs, qualification rounds (no UI, runs in Node too) |
 | `app.js` | Phone and TV screens, the host loop, animations, the tour |
-| `net.js` | Connects the game to Firebase (anonymous sign-in, Firestore, Realtime Database presence) |
+| `net.js` | Connects the game to Firebase (anonymous sign-in, Firestore) |
 | `firebase-config.js` | The Firebase web config (not secret) |
-| `firestore.rules`, `database.rules.json` | Who may write what: players only their own orders, hosts the game |
+| `firestore.rules` | Who may write what: players only their own orders, hosts the game |
 | `karta.jpg` | The sea chart |
 
 Pushes to `main` are published by GitHub Actions to GitHub Pages.
 
 ## Running your own copy
 
-1. Create a Firebase project and add a web app. Turn on Authentication with the Anonymous provider, Firestore and Realtime Database.
-2. Put the web config in `firebase-config.js`, including `databaseURL`.
-3. Publish the rules, either by pasting `firestore.rules` and `database.rules.json` into the Firebase console, or with `firebase deploy --only firestore:rules,database`.
+1. Create a Firebase project and add a web app. Turn on Authentication with the Anonymous provider, and Firestore.
+2. Put the web config in `firebase-config.js`.
+3. Publish the rules, by pasting `firestore.rules` into the Firebase console (Firestore → Rules), or with `firebase deploy --only firestore:rules`.
 4. Turn on GitHub Pages for the repository with *Source: GitHub Actions*.
 
 Without a config, the page opens as an offline preview.

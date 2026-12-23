@@ -1,5 +1,5 @@
 // Runs the game outside Claude: provides the same small window.claude API (user, db, room)
-// on top of Firebase (anonymous sign-in, Firestore, Realtime Database).
+// on top of Firebase (anonymous sign-in and Firestore).
 // Every game lives in its own room, rooms/{CODE}; the link ?g=CODE joins it.
 (function () {
   if (window.claude && window.claude.use) return; // inside a Claude artifact: use the built-in runtime
@@ -28,8 +28,8 @@
 
 
   async function start() {
-    const [{ initializeApp }, A, F, R] = await Promise.all(['app', 'auth', 'firestore', 'database'].map(m => import(CDN(m))));
-    const app = initializeApp(cfg), auth = A.getAuth(app), fs = F.getFirestore(app), rt = R.getDatabase(app);
+    const [{ initializeApp }, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(m => import(CDN(m))));
+    const app = initializeApp(cfg), auth = A.getAuth(app), fs = F.initializeFirestore(app, { ignoreUndefinedProperties: true });
     const user = await new Promise((res, rej) => { const off = A.onAuthStateChanged(auth, u => { if (u) { off(); res(u); } }); A.signInAnonymously(auth).catch(rej); });
     const uid = user.uid;
 
@@ -77,12 +77,18 @@
     const isHost = async () => { const s = await F.getDoc(F.doc(fs, ...base, 'hosts', uid)).catch(() => null); return !!(s && s.exists()); };
     const userApi = { id: async () => uid, isOwner: isHost, can: async () => true, me: async () => null };
 
-    // presence: one entry per open tab, removed by the server when the tab goes away
-    const tabRef = R.push(R.ref(rt, `presence/${room}`));
-    R.onDisconnect(tabRef).remove();
+    // presence: one heartbeat document per open tab; tabs silent for 45 s count as gone
+    const tabId = code(10), tabRef = F.doc(fs, ...base, 'presence', tabId);
+    let mine = null, peers = {}, peerCb = null;
+    const beat = () => { if (mine) F.setDoc(tabRef, { ...mine, at: Date.now() }).catch(() => {}); };
+    setInterval(beat, 20000);
+    addEventListener('pagehide', () => { F.deleteDoc(tabRef).catch(() => {}); });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') beat(); });
+    const emit = () => { if (!peerCb) return; const now = Date.now(); peerCb(Object.entries(peers).filter(([id, p]) => id === tabId || now - (p.at || 0) < 45000).map(([, presence]) => ({ presence }))); };
+    setInterval(emit, 10000);
     const roomApi = {
-      presence: p => R.set(tabRef, { ...p, at: Date.now() }),
-      onPeers: cb => R.onValue(R.ref(rt, `presence/${room}`), s => { const v = s.val() || {}; cb(Object.values(v).map(presence => ({ presence }))); })
+      presence: p => { mine = p; beat(); },
+      onPeers: cb => { peerCb = cb; F.onSnapshot(F.collection(fs, ...base, 'presence'), q => { peers = {}; q.docs.forEach(d => { peers[d.id] = d.data(); }); emit(); }, () => {}); }
     };
     ready({ user: userApi, db, room: roomApi });
   }
