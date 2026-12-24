@@ -173,6 +173,10 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 @keyframes tdraw{to{stroke-dashoffset:0}}
 .tship{position:absolute;width:6vmin;transform:translate(-50%,-75%);filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))}.tship svg{width:100%;height:auto;display:block}
 #tour .sign{width:110px}#ptour .ptrack{scrollbar-width:none}#ptour .ptrack::-webkit-scrollbar{display:none}
+#bigJoin{display:flex;gap:28px;max-width:92%;word-break:break-all;align-items:center;justify-content:center;margin:10px auto;text-align:left;background:rgba(251,243,220,.92);border:2px solid var(--ink);border-radius:12px;padding:16px 22px;width:fit-content}#bigJoin .qr{width:210px;background:#fff;padding:6px;border-radius:8px}#bigJoin .qr svg{display:block;width:100%;height:auto}#bigJoin .lk{font-size:20px;margin-bottom:8px}#bigJoin .cd{font-family:'Pirata One',serif;font-size:64px;letter-spacing:.12em;line-height:1}
+#joinInfo .qr{width:120px;flex-shrink:0;background:#fff;padding:4px;border-radius:6px}#joinInfo .qr svg{display:block;width:100%;height:auto}#joinInfo button,#joinInfo .btnlink{min-height:34px;font-size:14px}
+.btnlink{display:inline-flex;align-items:center;justify-content:center;border:2px solid var(--ink);border-radius:8px;color:var(--ink);text-decoration:none;padding:0 8px;background:var(--card)}
+#tvSetup summary{cursor:pointer}#tvSetup li{margin:6px 0}#tvSetup .cmd{display:flex;gap:6px;align-items:center;margin-top:3px}#tvSetup code{flex:1;font-size:12px;background:#fffaf0;border:1px solid #d8c18f;border-radius:4px;padding:4px 6px;word-break:break-all}#tvSetup button{min-height:30px;font-size:13px;padding:0 8px}
 #openTour{width:100%;margin:6px 0}
 #ptour{position:fixed;inset:0;z-index:50;background:var(--paper);display:flex;flex-direction:column}
 #ptour .ptrack{flex:1;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
@@ -214,6 +218,7 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 <div id="toast" hidden></div>
 <script src="firebase-config.js"></script>
 <script src="net.js"></script>
+<script src="qrcode.js"></script>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 </body>

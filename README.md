@@ -26,6 +26,7 @@ No accounts are needed: players are signed in anonymously.
 | `firebase-config.js` | The Firebase web config (not secret) |
 | `firestore.rules` | Who may write what: players only their own orders, hosts the game |
 | `karta.jpg` | The sea chart |
+| `qrcode.js` | QR codes for the join link (qrcode-generator by Kazuhiko Arase, MIT) |
 
 Pushes to `main` are published by GitHub Actions to GitHub Pages.
 

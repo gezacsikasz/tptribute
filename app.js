@@ -951,6 +951,12 @@ function openPhoneTour() {
   $('pclose').onclick = () => { el.hidden = true; };
 }
 
+// ---------- invite links ----------
+function qrSvg(text) { if (typeof qrcode !== 'function') return ''; const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 3, margin: 2, scalable: true }); }
+const inviteText = link => `Join our game of Taipan! Open this on your phone, pick a name and an emblem, and wait for the host to start.${link ? '\n\n' + link : ''}`;
+function copyText(t, b) { const done = () => { if (b) { const o = b.textContent; b.textContent = 'Copied ✓'; setTimeout(() => { b.textContent = o; }, 1500); } };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => toast(t)); else toast(t); }
+
 // ---------- the buttons that open it ----------
 {
   const tv0 = renderTv, ph0 = renderPhoneLobby;
@@ -958,14 +964,34 @@ function openPhoneTour() {
     if (st.tour) { const t = $('mapbox').style.transform; tv0(); $('mapbox').style.transform = t; $('tv').classList.add('sailing'); return; }
     tv0();
     if (st.phase === 'lobby' && window.tpRoom && window.tpRoom() && !$('joinInfo')) { // outside Claude: how the others get in
-      const url = location.origin + location.pathname, d = document.createElement('div'); d.id = 'joinInfo'; d.className = 'card';
-      const hk = window.tpHostKey && window.tpHostKey();
-      d.innerHTML = `<div class="small muted sc">Join on your phone</div><div style="font-size:15px;word-break:break-all">${esc((url + '?g=' + window.tpRoom()).replace(/^https?:\/\//, ''))}</div><div class="small muted">Game code</div><div style="font-family:'Pirata One',serif;font-size:40px;letter-spacing:.12em;line-height:1">${esc(window.tpRoom())}</div>${hk && st.isOwner ? `<details class="small" style="margin-top:6px"><summary>Host link for your own phone</summary><div style="word-break:break-all;user-select:all">${esc(url + '?g=' + window.tpRoom() + '&host=' + hk)}</div></details>` : ''}`;
-      const side = $('side'); side.insertBefore(d, side.children[1] || null); }
+      const room = window.tpRoom(), link = location.origin + location.pathname + '?g=' + room, hk = window.tpHostKey && window.tpHostKey();
+      const d = document.createElement('div'); d.id = 'joinInfo'; d.className = 'card';
+      d.innerHTML = `<div class="small muted sc">Invite players · game ${esc(room)}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="grow" data-copy="${esc(link)}">Copy link</button><a class="btnlink grow" href="mailto:?subject=${encodeURIComponent('Join our game of Taipan!')}&body=${encodeURIComponent(inviteText(link))}">Email it</a>${navigator.share ? `<button class="grow" id="shareLink">Share…</button>` : ''}</div>
+        ${hk && st.isOwner ? `<details class="small" style="margin-top:6px"><summary>Host link for your own phone</summary><div class="row" style="gap:10px;align-items:center;margin-top:4px"><div class="qr">${qrSvg(link + '&host=' + hk)}</div><div class="grow small">Scan this with <b>your</b> phone only: it lets that phone run the game when the TV is off.</div></div></details>` : ''}`;
+      const side = $('side'); side.insertBefore(d, side.children[1] || null);
+      const lb = $('tvlobby'); if (lb && !$('bigJoin')) { const j = document.createElement('div'); j.id = 'bigJoin';
+        j.innerHTML = `<div class="qr">${qrSvg(link)}</div><div><div class="it muted">Scan with your phone's camera, or open</div><div class="lk">${esc(link.replace(/^https?:\/\//, ''))}</div><div class="it muted">Game code</div><div class="cd">${esc(room)}</div></div>`;
+        const h = lb.querySelector('h1'); h && h.nextElementSibling ? h.nextElementSibling.replaceWith(j) : lb.appendChild(j); }
+      if ($('shareLink')) $('shareLink').onclick = () => navigator.share({ title: 'Taipan!', text: inviteText(''), url: link }).catch(() => {}); }
+    if (st.phase === 'lobby' && !$('tvSetup')) { // the steps to get the map onto the TV, with commands ready to copy
+      const d = document.createElement('details'); d.id = 'tvSetup'; d.className = 'card small'; if (ls.setupOpen) d.open = true;
+      d.innerHTML = `<summary><b>Setting up the TV</b></summary>
+        <ol style="padding-left:18px;margin:6px 0">
+          <li>Turn on Screen Mirroring on the TV, then start casting from this computer:<div class="cmd"><code>flatpak run org.gnome.NetworkDisplays</code><button data-copy="flatpak run org.gnome.NetworkDisplays">Copy</button></div></li>
+          <li>Make this window fill the screen: <button id="goFull">Full screen</button> <span class="muted">(or F11; Esc to leave)</span></li>
+          ${window.tpRoom && window.tpRoom() ? `<li>Or open the game straight in kiosk mode (close with Alt+F4):<div class="cmd"><code>chromium --kiosk "${esc(location.origin + location.pathname)}"</code><button data-copy='chromium --kiosk "${esc(location.origin + location.pathname)}"'>Copy</button></div></li>` : ''}
+          <li>Adjust the text size with A− / A+ below.</li></ol>`;
+      d.ontoggle = () => { ls.setupOpen = d.open; save(); };
+      $('side').appendChild(d);
+      $('goFull').onclick = () => { const e = document.documentElement; (e.requestFullscreen || e.webkitRequestFullscreen || (() => {})).call(e); }; }
+    for (const b of document.querySelectorAll('#side [data-copy]')) b.onclick = () => copyText(b.dataset.copy, b);
     if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
   };
   renderPhoneLobby = function (head, body, foot) {
     ph0(head, body, foot);
+    if (window.tpRoom && window.tpRoom() && !$('invitePh')) { const link = location.origin + location.pathname + '?g=' + window.tpRoom(), b = document.createElement('button'); b.id = 'invitePh'; b.textContent = navigator.share ? 'Invite someone…' : 'Copy the invite link'; b.style.cssText = 'width:100%;margin:10px 0 0';
+      b.onclick = () => navigator.share ? navigator.share({ title: 'Taipan!', text: inviteText(''), url: link }).catch(() => {}) : copyText(link, b); body.insertBefore(b, body.firstChild); }
     if (!$('openPTour')) { const b = document.createElement('button'); b.id = 'openPTour'; b.textContent = 'How to play'; b.style.cssText = 'width:100%;margin:10px 0'; b.onclick = openPhoneTour; body.insertBefore(b, body.firstChild); }
   };
 }
