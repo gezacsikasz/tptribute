@@ -119,7 +119,9 @@ function renderPhone() {
   else if (stepId === 'krog') main = voyageHtml(g, pl) + tavernHtml(g, pl, pp, sent);
   else if (stepId === 'marknad') {
     const step = Math.max(1, Math.round(cap / 20));
-    main = `<div><div class="row small muted sc" style="padding-bottom:4px;border-bottom:2px solid var(--ink)"><span class="grow">Goods</span><span style="width:44px;text-align:right">Price</span><span style="width:136px;text-align:center">In hold</span><span style="width:36px"></span></div>` +
+    const onNow = (g.events || []).filter(e => e.from <= g.month && g.month <= e.until);
+    const newsHtml = onNow.length ? `<div class="card small" style="margin-top:12px"><h2 style="margin:0 0 4px">Market news</h2>${onNow.map(e => `<div>${e.up ? '▲' : '▼'} ${esc(E.G[e.good].name)} ${e.up ? 'shortage' : 'glut'} in ${esc(E.P[e.port].name)}, until about ${esc(monthName(e.until))}</div>`).join('')}</div>` : '';
+    main = newsHtml + `<div><div class="row small muted sc" style="padding-bottom:4px;border-bottom:2px solid var(--ink)"><span class="grow">Goods</span><span style="width:44px;text-align:right">Price</span><span style="width:136px;text-align:center">In hold</span><span style="width:36px"></span></div>` +
       E.GOODS.map(gd => {
         const price = E.dealPrice(g, pl, gd.id), deal = price !== g.prices[pl.port][gd.id], have = pp.hold[gd.id] || 0, d = st.draft.trade[gd.id] || 0;
         const ratio = price / gd.base, hint = ratio < .8 ? ['Cheap here', 'var(--green)'] : ratio > 1.25 ? [have > 0 ? 'Dear here, sell!' : 'Dear here', 'var(--red)'] : ['', ''];
@@ -278,9 +280,11 @@ function tavernScene(game, pid) {
   const others = game.players.filter(p => p.id !== pid), far = E.PORTS.filter(p => p.id !== pl.port);
   const nameOf = o => (st.players[o.id] && st.players[o.id].name) || o.name;
   const topic = () => {
-    const t = r.int(0, others.length ? 3 : 2);
-    if (t <= 1) { const port = r.pick(far), gd = r.pick(E.GOODS); return { id: `p-${port.id}-${gd.id}`, label: `${gd.name.toLowerCase()} in ${port.name}`, kind: 'price', port: port.id, good: gd.id }; }
+    const t = r.int(0, others.length ? 4 : 3);
+    if (t === 1 || t === 3) return { id: 'trend', label: 'what is coming in the markets', kind: 'trend' };
+    if (t === 0) { const port = r.pick(far), gd = r.pick(E.GOODS); return { id: `p-${port.id}-${gd.id}`, label: `${gd.name.toLowerCase()} in ${port.name}`, kind: 'price', port: port.id, good: gd.id }; }
     if (t === 2) return { id: 'waters', label: 'which waters the pirates favour', kind: 'waters' };
+    if (!others.length) return { id: 'waters', label: 'which waters the pirates favour', kind: 'waters' };
     const o = r.pick(others); return { id: 'w-' + o.id, label: `${nameOf(o)}'s purse`, kind: 'wealth', who: o.id };
   };
   const pickFolk = [...FOLK].sort(() => r.next() - .5).slice(0, 2);
@@ -299,6 +303,14 @@ function hearsay(game, scene, f, t, n) {
     return { text: `${E.G[t.good].name} fetches about ${fmt(v)} taels in ${E.P[t.port].name}.`, lie }; }
   if (t.kind === 'wealth') { const o = game.players.find(p => p.id === t.who), nm = (st.players[o.id] && st.players[o.id].name) || o.name, w = E.netWorth(game, o) * (lie ? (r.chance(.5) ? r.range(.45, .6) : r.range(1.6, 2)) : r.range(.88, 1.12));
     return { text: `${nm} is worth about ${fmt(Math.round(w / 100) * 100)} taels, ship and cargo included.`, lie }; }
+  if (t.kind === 'trend') { // coming surges and crashes: the real plans, or a tall tale
+    const soon = (game.events || []).filter(e => e.until >= game.month).sort((a, b) => a.from - b.from);
+    let e = soon.length ? soon[r.int(0, soon.length - 1)] : null;
+    if (lie || !e) { if (!e && !lie) return { text: `Quiet times. I've heard of no shortages or gluts coming.`, lie: false };
+      const port = r.pick(E.PORTS.filter(p => !e || p.id !== e.port)), gd = r.pick(E.GOODS); e = { port: port.id, good: gd.id, up: r.chance(.55), from: game.month + r.int(1, 2) }; }
+    const when = e.from <= game.month ? 'right now' : e.from === game.month + 1 ? 'next month' : 'in two months';
+    return { text: e.up ? `There's a ${E.G[e.good].name.toLowerCase()} shortage coming to ${E.P[e.port].name}, ${when}. Prices will soar.` : `${E.P[e.port].name} will be drowning in ${E.G[e.good].name.toLowerCase()} ${when}. Prices will collapse.`, lie };
+  }
   const seas = Object.entries(E.CFG.pirates).filter(([k]) => k !== 'flod').sort((a, b) => b[1] - a[1]).map(([k]) => SEAS[k]);
   const pair = lie ? seas.slice(-2) : seas.slice(0, 2);
   return { text: `The pirates are thickest in ${pair[0]} and ${pair[1]}.`, lie };

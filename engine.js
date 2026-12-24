@@ -56,7 +56,9 @@ const CFG = {
   tradeIn: 0.5,                 // gamla skeppet tas i byte för halva priset
   spread: 0.5,                 // hur stora skillnaderna mellan hamnar är (1 = som i tabellen)
   priceSwing: [0.8, 1.25],      // slumpad svängning per besök
-  shock: 1 / 9,                 // prischock vid anlöpning (originalets 1 på 9)
+  priceDrift: 0.15,             // how far a price wanders per month
+  pricePull: 0.3,               // how strongly it returns to normal per month
+  eventChance: 0.45,            // chance per month that a surge or crash is planned
   kmPerMonth: 2000,             // djonkens fart
   pirates: { skj: .14, okj: .10, mal: .16, jav: .12, ind: .08, flod: .03 },
   liYuen: { skj: .10, okj: .05 },   // bara i kinesiska vatten
@@ -89,17 +91,41 @@ function newGame({ seed = 1, players = [], goalKg = CFG.goalKg, startCash = 800 
 }
 
 function rollPrices(r, port, game, who) {
-  const out = {};
+  // first time: a fresh roll. After that prices drift from where they were and are pulled back towards
+  // the port's normal level (or towards a surge/crash level while one is on), more so the longer since the last look.
+  const old = game && game.prices && game.prices[port], out = {};
+  const steps = game && old ? Math.max(1, game.month - ((game.priceAt || {})[port] ?? game.month - 1)) : 0;
   for (const g of GOODS) {
-    let price = g.base * factor(port, g.id) * r.range(...CFG.priceSwing);
+    const normal = g.base * factor(port, g.id);
+    if (!old || !old[g.id]) { out[g.id] = Math.max(1, Math.round(normal * r.range(...CFG.priceSwing))); continue; }
+    const ev = game && activeEvent(game, port, g.id), anchor = normal * (ev ? ev.factor : 1);
+    const far = old[g.id] / anchor > 1.8 || old[g.id] / anchor < .55; // a surge just started or ended: jump most of the way
+    const k = far ? .85 : 1 - Math.pow(1 - CFG.pricePull, steps), wob = Math.min(.25, CFG.priceDrift * Math.sqrt(steps));
+    let price = old[g.id] * r.range(1 - wob, 1 + wob) * (1 - k) + anchor * r.range(.88, 1.12) * k;
+    if (!ev) price = Math.min(normal * CFG.priceSwing[1] * 1.1, Math.max(normal * CFG.priceSwing[0] * .9, price));
     out[g.id] = Math.max(1, Math.round(price));
   }
-  if (r.chance(CFG.shock)) {
-    const g = r.pick(GOODS), up = r.chance(.5);
-    out[g.id] = Math.max(1, Math.round(out[g.id] * (up ? r.range(2.5, 4) : r.range(.2, .4))));
-    if (game) log(game, who, 'shock', { port, good: g.id, up, price: out[g.id] }, CFG.shock, true, `${up ? 'Price surge' : 'Price crash'} for ${G[g.id].name.toLowerCase()} in ${P[port].name}`);
-  }
+  if (game) { game.priceAt = game.priceAt || {}; game.priceAt[port] = game.month; }
   return out;
+}
+// surges and crashes are planned a month or two ahead (so the taverns can hear of them) and last a couple of months
+function activeEvent(game, port, good) { return (game.events || []).find(e => e.port === port && e.good === good && e.from <= game.month && game.month <= e.until); }
+function planEvents(game, r) {
+  game.events = (game.events || []).filter(e => e.until >= game.month - 1);
+  for (const e of game.events) {
+    if (e.from === game.month || e.until + 1 === game.month) { // starts or ends now: the port's price moves at once
+      const nm = G[e.good].name, start = e.from === game.month, normal = G[e.good].base * factor(e.port, e.good);
+      if (game.prices[e.port]) game.prices[e.port][e.good] = Math.max(1, Math.round(normal * (start ? e.factor : 1) * r.range(.92, 1.08)));
+      log(game, null, 'shock', { port: e.port, good: e.good, up: e.up, start }, null, true, start ? (e.up ? `${nm} shortage in ${P[e.port].name}: prices soar` : `${nm} glut in ${P[e.port].name}: prices collapse`) : `${nm} prices in ${P[e.port].name} are back to normal`);
+    }
+  }
+  if (r.chance(CFG.eventChance)) {
+    const port = r.pick(PORTS), g = r.pick(GOODS), up = r.chance(.55);
+    if (!game.events.some(e => e.port === port.id && e.good === g.id)) {
+      const from = game.month + r.int(1, 2);
+      game.events.push({ port: port.id, good: g.id, up, factor: up ? r.range(2.2, 3.5) : r.range(.25, .45), from, until: from + r.int(1, 2) });
+    }
+  }
 }
 
 function log(game, who, kind, data, chance, happened, text) {
@@ -314,6 +340,7 @@ function finishMonth(game) {
     if (r.chance(CFG.storm)) { const d = r.int(5, 20); pl.hull = Math.max(10, pl.hull - d); log(game, pl.id, 'storm', { at: pl.dest, dmg: d }, CFG.storm, true, `Storm: hull −${d}%`); }
     if (game.month >= pl.eta) { pl.port = pl.dest; pl.dest = null; pl.arrived = game.month; game.prices[pl.port] = rollPrices(r, pl.port, game, pl.id); }
   }
+  planEvents(game, r);
   delete game.battles;
   game.goldPriceNow = Math.round(r.range(...CFG.goldPrice));
   if (game.log.length > 400) game.log = game.log.slice(-400);
@@ -331,6 +358,6 @@ function netWorth(game, pl) { // i taels, med lasten värderad till medelpris
   return pl.cash + pl.gold * (CFG.goldPrice[0] + CFG.goldPrice[1]) / 2 + Object.entries(pl.hold).reduce((a, [g, q]) => a + q * G[g].base, 0) + Math.round(S[pl.ship].price * CFG.tradeIn);
 }
 
-const api = { QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
+const api = { activeEvent, QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TaipanEngine = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
