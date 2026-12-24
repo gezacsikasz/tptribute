@@ -957,6 +957,10 @@ const inviteText = link => `Join our game of Taipan! Open this on your phone, pi
 function copyText(t, b) { const done = () => { if (b) { const o = b.textContent; b.textContent = 'Copied ✓'; setTimeout(() => { b.textContent = o; }, 1500); } };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => toast(t)); else toast(t); }
 
+// ---------- the dedication to the original ----------
+const DEDICATION = `This game is dedicated to, and based on, <b>Taipan!</b> by Art Canfil, first written for the TRS-80 in 1979 and published for the Apple II in 1982. Steve Wozniak once told him: “Taipan's my favorite game!” Check out the original and play it online at <a href="https://taipangame.com/" target="_blank" rel="noopener">taipangame.com</a>.`;
+function addDedication(parent, id) { if (!parent || $(id)) return; const d = document.createElement('div'); d.id = id; d.className = 'dedication it'; d.innerHTML = DEDICATION; parent.appendChild(d); }
+
 // ---------- the TV's side panel is a drawer: open in the lobby, tucked away during play ----------
 { const q = new URLSearchParams(location.search); if (q.has('dev')) { ls.dev = q.get('dev') !== '0'; save(); } } // ?dev=1 shows the phone/TV switch online
 function sideDrawer() {
@@ -996,12 +1000,14 @@ function sideDrawer() {
     for (const b of document.querySelectorAll('#side [data-copy]')) b.onclick = () => copyText(b.dataset.copy, b);
     if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
     if (st.phase === 'lobby' && !$('lobbyTour')) { const lb = $('tvlobby'); if (lb) { const b = document.createElement('button'); b.id = 'lobbyTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const h = lb.querySelector('h1'); h ? h.after(b) : lb.prepend(b); } }
+    if (st.phase === 'lobby') addDedication($('tvlobby'), 'dedTv');
     sideDrawer();
   };
   renderPhoneLobby = function (head, body, foot) {
     ph0(head, body, foot);
     if (window.tpRoom && window.tpRoom() && !$('invitePh')) { const link = location.origin + location.pathname + '?g=' + window.tpRoom(), b = document.createElement('button'); b.id = 'invitePh'; b.textContent = navigator.share ? 'Invite someone…' : 'Copy the invite link'; b.style.cssText = 'width:100%;margin:10px 0 0';
       b.onclick = () => navigator.share ? navigator.share({ title: 'Taipan!', text: inviteText(''), url: link }).catch(() => {}) : copyText(link, b); body.insertBefore(b, body.firstChild); }
+    addDedication(body, 'dedPh');
     if (!$('openPTour')) { const b = document.createElement('button'); b.id = 'openPTour'; b.textContent = 'How to play'; b.style.cssText = 'width:100%;margin:10px 0'; b.onclick = openPhoneTour; body.insertBefore(b, body.firstChild); }
   };
 }
