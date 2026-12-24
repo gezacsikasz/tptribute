@@ -77,7 +77,7 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 .tabs{display:flex;gap:6px}.tabs button{min-height:36px;border-radius:18px;font-size:14px}
 
 /* tv */
-#tv{--tvz:1.8;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,31vw,680px);background:#e6cc93;overflow:hidden}
+#tv{--tvz:1.8;height:100vh;height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);background:#e6cc93;overflow:hidden}
 #mapwrap{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#d9bd85}
 #mapbox{transition:transform 1.6s ease;position:relative;aspect-ratio:1600/1131;max-width:100%;max-height:100%;width:100%}
 #mapbox img{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -131,7 +131,7 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 .pmgrid{display:flex;flex-wrap:wrap;gap:22px;justify-content:center}
 .pmcard{background:var(--card);border:2px solid var(--ink);border-radius:12px;padding:12px 14px;width:clamp(130px,10vw,190px);text-shadow:none;display:flex;flex-direction:column;align-items:center;gap:6px;position:relative}
 .pmcard.on{border-color:var(--green)}.pmcard.bad{border-color:var(--red)}.pmcard.bad .st{color:var(--red)}.qres{animation:fadein .6s both}
-#tv.sailing{grid-template-columns:minmax(0,1fr) 0}#tv.sailing #side{display:none}
+#tv.sailing #side,#tv.sailing #sideTab,#tv.touring #sideTab{display:none}
 .pmcard .seal{width:40px;height:40px;font-size:24px}.pmcard .nm{font-family:'Pirata One',serif;font-size:24px;line-height:1}
 .pmcard .st{font-family:'IM Fell English SC',serif;font-size:15px}.pmcard.on .st{color:var(--green)}
 .lantern{width:14px;height:22px;flex-shrink:0}.lantern.y{color:#f0b632;filter:drop-shadow(0 0 4px rgba(240,182,50,.9))}.lantern.g{color:#5fae3c;filter:drop-shadow(0 0 4px rgba(95,174,60,.8))}
@@ -141,7 +141,7 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 #side>*,#portmode>*,#tvlobby>*,#winner>*,#caption,#banner{zoom:var(--tvz)}
 .tok{zoom:min(var(--tvz),1.5)}.foe,.ring,.puff,.flash{zoom:min(var(--tvz),1.4)}
 .tsize{display:flex;gap:6px;align-items:center}.tsize button{min-height:32px;font-size:14px;padding:0 10px}
-@media(max-width:800px){#tv{--tvz:1!important;grid-template-columns:minmax(0,1fr);height:auto}#mapwrap{min-height:75vw}#portmode{justify-content:flex-start;overflow:auto;padding:52px 12px 12px;gap:10px}#portmode h1{font-size:30px}#portmode .it{font-size:16px!important}.pmgrid{gap:10px}.pmcard{width:140px;padding:10px 8px;gap:3px}.pmcard .seal{width:40px;height:40px;font-size:24px}.pmcard .nm{font-size:22px}.pmcard .st{font-size:14px}.lantern.big{width:30px}#caption{width:62%;top:14%;padding:8px 10px;font-size:13px}#caption .nm{font-size:20px}#caption .seal{width:30px;height:30px;font-size:18px}#banner{padding:4px 12px}#banner .bt{font-size:24px}}
+@media(max-width:800px){#portmode{justify-content:flex-start;overflow:auto;padding:52px 12px 12px;gap:10px}#portmode h1{font-size:30px}#portmode .it{font-size:16px!important}.pmgrid{gap:10px}.pmcard{width:140px;padding:10px 8px;gap:3px}.pmcard .seal{width:40px;height:40px;font-size:24px}.pmcard .nm{font-size:22px}.pmcard .st{font-size:14px}.lantern.big{width:30px}#caption{width:62%;top:14%;padding:8px 10px;font-size:13px}#caption .nm{font-size:20px}#caption .seal{width:30px;height:30px;font-size:18px}#banner{padding:4px 12px}#banner .bt{font-size:24px}}
 
 /* how-to-play tour */
 #tv.touring #tvlobby,#tv.touring #portmode,#tv.touring #winner,#tv.touring #fx,#tv.touring #toks,#tv.touring #routes{display:none}
@@ -177,6 +177,10 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 #joinInfo .qr{width:120px;flex-shrink:0;background:#fff;padding:4px;border-radius:6px}#joinInfo .qr svg{display:block;width:100%;height:auto}#joinInfo button,#joinInfo .btnlink{min-height:34px;font-size:14px}
 .btnlink{display:inline-flex;align-items:center;justify-content:center;border:2px solid var(--ink);border-radius:8px;color:var(--ink);text-decoration:none;padding:0 8px;background:var(--card)}
 #tvSetup summary{cursor:pointer}#tvSetup li{margin:6px 0}#tvSetup .cmd{display:flex;gap:6px;align-items:center;margin-top:3px}#tvSetup code{flex:1;font-size:12px;background:#fffaf0;border:1px solid #d8c18f;border-radius:4px;padding:4px 6px;word-break:break-all}#tvSetup button{min-height:30px;font-size:13px;padding:0 8px}
+#tv #side{position:fixed;top:0;right:0;bottom:0;width:clamp(320px,36vw,680px);z-index:20;transform:translateX(105%);transition:transform .35s ease;box-shadow:-8px 0 30px rgba(0,0,0,.3);padding-top:58px}
+#tv.sideopen #side{transform:none}
+#sideTab{position:fixed;top:8px;right:10px;z-index:21;min-height:40px;border-radius:20px;padding:0 16px;font-size:16px;background:var(--ink);color:var(--paper);border:0;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+#lobbyTour{font-size:20px;min-height:48px;padding:0 26px;border-radius:24px}
 #openTour{width:100%;margin:6px 0}
 #ptour{position:fixed;inset:0;z-index:50;background:var(--paper);display:flex;flex-direction:column}
 #ptour .ptrack{flex:1;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}

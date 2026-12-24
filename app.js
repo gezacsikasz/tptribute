@@ -19,7 +19,7 @@ const save = () => { try { localStorage.setItem('taipan-proto', JSON.stringify(l
 function toast(t) { const e = $('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => e.hidden = true, 3000); }
 
 // ---------- vyer ----------
-function show(v) { st.view = v; for (const s of ['start', 'phone', 'tv']) $(s).hidden = s !== v; if (v !== 'start') { ls.view = v; save(); } presence(); render(); }
+function show(v) { st.view = v; if ($('sideTab')) $('sideTab').hidden = v !== 'tv'; for (const s of ['start', 'phone', 'tv']) $(s).hidden = s !== v; if (v !== 'start') { ls.view = v; save(); } presence(); render(); }
 $('pickTv').onclick = () => show('tv');
 $('pickPhone').onclick = () => show('phone');
 function backToStart() { ls.view = null; save(); show('start'); }
@@ -72,7 +72,7 @@ function writeMine(patch) {
 function writeGame(phase, game) { st.phase = phase; st.game = game; return writeDoc('game/state', { phase, game, at: Date.now() }); }
 
 // ---------- rendering ----------
-function render() { if (st.view === 'phone') renderPhone(); if (st.view === 'tv') renderTv(); const vt = $('viewToggle'); vt.hidden = !(st.view === 'phone' || st.view === 'tv'); vt.textContent = st.view === 'tv' ? 'My phone' : 'TV view'; }
+function render() { if (st.view === 'phone') renderPhone(); if (st.view === 'tv') renderTv(); const vt = $('viewToggle'); vt.hidden = !(st.view === 'phone' || st.view === 'tv') || (!!(window.tpRoom && window.tpRoom()) && !ls.dev); vt.textContent = st.view === 'tv' ? 'My phone' : 'TV view'; }
 $('viewToggle').onclick = () => { show(st.view === 'tv' ? 'phone' : 'tv'); window.scrollTo(0, 0); };
 const seal = (animal, cls = '') => { const a = AN[animal]; return `<span class="seal ${cls}" style="background:${a ? a[3] : '#c9b07c'}">${a ? a[1] : '?'}</span>`; };
 const pname = id => (st.players[id] && st.players[id].name) || 'Someone';
@@ -957,6 +957,14 @@ const inviteText = link => `Join our game of Taipan! Open this on your phone, pi
 function copyText(t, b) { const done = () => { if (b) { const o = b.textContent; b.textContent = 'Copied ✓'; setTimeout(() => { b.textContent = o; }, 1500); } };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => toast(t)); else toast(t); }
 
+// ---------- the TV's side panel is a drawer: open in the lobby, tucked away during play ----------
+{ const q = new URLSearchParams(location.search); if (q.has('dev')) { ls.dev = q.get('dev') !== '0'; save(); } } // ?dev=1 shows the phone/TV switch online
+function sideDrawer() {
+  let t = $('sideTab'); if (!t) { t = document.createElement('button'); t.id = 'sideTab'; t.onclick = () => { st.sideFor = st.phase; st.sideOpen = !$('tv').classList.contains('sideopen'); sideDrawer(); }; document.body.appendChild(t); }
+  const open = st.sideFor === st.phase ? st.sideOpen : st.phase === 'lobby';
+  $('tv').classList.toggle('sideopen', !!open); t.textContent = open ? '✕ Close' : '☰ Menu'; t.hidden = st.view !== 'tv';
+}
+
 // ---------- the buttons that open it ----------
 {
   const tv0 = renderTv, ph0 = renderPhoneLobby;
@@ -987,6 +995,8 @@ function copyText(t, b) { const done = () => { if (b) { const o = b.textContent;
       $('goFull').onclick = () => { const e = document.documentElement; (e.requestFullscreen || e.webkitRequestFullscreen || (() => {})).call(e); }; }
     for (const b of document.querySelectorAll('#side [data-copy]')) b.onclick = () => copyText(b.dataset.copy, b);
     if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
+    if (st.phase === 'lobby' && !$('lobbyTour')) { const lb = $('tvlobby'); if (lb) { const b = document.createElement('button'); b.id = 'lobbyTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const h = lb.querySelector('h1'); h ? h.after(b) : lb.prepend(b); } }
+    sideDrawer();
   };
   renderPhoneLobby = function (head, body, foot) {
     ph0(head, body, foot);
