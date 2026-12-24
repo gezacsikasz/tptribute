@@ -112,9 +112,10 @@ function renderPhone() {
   const steps = [['krog', 'Tavern'], ['marknad', 'Market'], ['varv', pl.port === 'kanton' ? 'Shipyard & vault' : 'Shipyard'], ['avresa', 'Departure']];
   if (st.stepIdx >= steps.length) st.stepIdx = steps.length - 1;
   const stepId = steps[st.stepIdx][0];
-  const dots = `<div class="steps">${steps.map(([k, n], i) => `<span data-jump="${i}" role="button" class="${i === st.stepIdx ? 'cur' : i < st.stepIdx ? 'done' : ''}">${i < st.stepIdx ? '✓ ' : ''}${n}</span>`).join('<i>›</i>')}<span class="logbtn-row"><button id="openInv" class="logbtn">Inventory</button><button id="openLog" class="logbtn">Logbook</button></span></div>`;
+  const dots = `<div class="steps">${steps.map(([k, n], i) => `<span data-jump="${i}" role="button" class="${i === st.stepIdx ? 'cur' : i < st.stepIdx ? 'done' : ''}">${i < st.stepIdx ? '✓ ' : ''}${n}</span>`).join('<i>›</i>')}<span class="logbtn-row">${iLead() ? '<button id="openLead" class="logbtn">⚑ Lead</button>' : ''}<button id="openInv" class="logbtn">Inventory</button><button id="openLog" class="logbtn">Logbook</button></span></div>`;
   let main = '';
-  if (st.showInv) main = `<div class="row"><h2 class="grow">Inventory</h2><button id="closeInv" style="min-height:36px">Close</button></div>` + invHtml(g, pl, pp);
+  if (st.showLead) main = `<div class="row"><h2 class="grow">You lead the game</h2><button id="closeLead" style="min-height:36px">Close</button></div>` + leadHtml();
+  else if (st.showInv) main = `<div class="row"><h2 class="grow">Inventory</h2><button id="closeInv" style="min-height:36px">Close</button></div>` + invHtml(g, pl, pp);
   else if (st.showLog) main = `<div class="row"><h2 class="grow">Logbook</h2><button id="closeLog" style="min-height:36px">Close</button></div>` + logHtml(pl);
   else if (stepId === 'krog') main = voyageHtml(g, pl) + tavernHtml(g, pl, pp, sent);
   else if (stepId === 'marknad') {
@@ -156,7 +157,9 @@ function renderPhone() {
   }
   body.innerHTML = dots + main;
   if ($('openLog')) $('openLog').onclick = () => { st.showLog = true; st.showInv = false; render(); };
-  if ($('openInv')) $('openInv').onclick = () => { st.showInv = true; st.showLog = false; render(); };
+  if ($('openInv')) $('openInv').onclick = () => { st.showInv = true; st.showLog = false; st.showLead = false; render(); };
+  if ($('openLead')) $('openLead').onclick = () => { st.showLead = true; st.showInv = false; st.showLog = false; render(); };
+  if ($('closeLead')) $('closeLead').onclick = () => { st.showLead = false; render(); };
   if ($('closeInv')) $('closeInv').onclick = () => { st.showInv = false; render(); };
   if ($('closeLog')) $('closeLog').onclick = () => { st.showLog = false; render(); };
   const waiting = st.game.players.filter(p => !p.dest && !(st.players[p.id] && st.players[p.id].order && st.players[p.id].order.month === mkey(g) && st.players[p.id].ready)).map(p => pname(p.id));
@@ -418,11 +421,11 @@ function renderPhoneLobby(head, body, foot) {
   $('name').value = ls.name ?? mine.name ?? ''; $('house').value = ls.house ?? mine.house ?? '';
   let t; for (const f of ['name', 'house']) $(f).addEventListener('input', () => { ls[f] = $(f).value; save(); clearTimeout(t); t = setTimeout(() => writeMine({ name: $('name').value.trim(), house: $('house').value.trim() }), 600); });
   foot.innerHTML = `<button class="main" id="ready">${mine.ready ? 'Not ready yet' : 'I am ready'}</button><button class="small" id="sw" style="border:0;text-decoration:underline;min-height:32px">Switch screen</button>`;
-  $('ready').onclick = () => { const mine = st.players[st.uid] || {}; const name = $('name').value.trim(); if (!name) { toast('Write your name first.'); return; } writeMine({ name, house: $('house').value.trim(), ready: !mine.ready }); };
+  $('ready').onclick = () => { const mine = st.players[st.uid] || {}; const name = $('name').value.trim(); if (!name) { toast('Write your name first.'); return; } writeMine({ name, house: $('house').value.trim(), ready: !mine.ready, kicked: false }); };
   $('sw').onclick = backToStart;
 }
 function animalsHtml(mine, taken) { return ANIMALS.map(([k, ch, n, c]) => `<button type="button" data-k="${k}" aria-pressed="${mine.animal === k}" ${taken.has(k) && mine.animal !== k ? 'disabled' : ''}><span class="seal" style="background:${c}">${ch}</span><span class="n">${n}</span></button>`).join(''); }
-function lobbyRows() { const r = Object.entries(st.players).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0)); return r.map(([id, p]) => `<div class="plrow">${seal(p.animal)}<span class="grow">${esc(p.name || '…')}${p.house ? ` <span class="small muted">· ${esc(p.house)}</span>` : ''}${id === st.uid ? ' <span class="small muted">(you)</span>' : ''}</span><span class="small" style="color:${p.ready ? 'var(--green)' : 'var(--red)'}">${p.ready ? 'ready' : 'waiting'}</span></div>`).join('') || '<div class="small muted">No one has signed on yet.</div>'; }
+function lobbyRows() { const r = Object.entries(st.players).filter(([id, p]) => !p.kicked || id === st.uid).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0)); return r.map(([id, p]) => `<div class="plrow">${seal(p.animal)}<span class="grow">${esc(p.name || '…')}${p.house ? ` <span class="small muted">· ${esc(p.house)}</span>` : ''}${id === st.uid ? ' <span class="small muted">(you)</span>' : ''}</span><span class="small" style="color:${p.ready ? 'var(--green)' : 'var(--red)'}">${p.ready ? 'ready' : 'waiting'}</span></div>`).join('') || '<div class="small muted">No one has signed on yet.</div>'; }
 function diagHtml() { return `<div>Shared data: ${st.db ? 'connected' : 'missing'} · Realtime: ${st.room ? 'connected' : 'missing'} · You are ${st.isOwner ? 'host' : 'guest/member'} · Can write: ${st.canWrite === false ? 'no' : st.canWrite ? 'yes' : 'unknown'}</div>`; }
 
 // händelser på mobilen (delegering)
@@ -542,8 +545,8 @@ function renderTv() {
   const ready = id => { const p = st.players[id]; return !!(p && p.order && g && p.order.month === mkey(g) && p.ready); };
   if (!playing) {
     pm.hidden = true;
-    const r = Object.entries(st.players).filter(([, p]) => p.name).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
-    lobby.innerHTML = `<div class="sc muted" style="font-size:22px">Canton · 1760</div><h1>Sign on!</h1><div class="it muted" style="font-size:22px">Open the link on your phone and choose "Player".</div><div id="tvlobbylist">${r.map(([id, p]) => `<div class="card">${seal(p.animal)}<div style="text-align:left"><div>${esc(p.name)}</div><div class="small muted">${esc(p.house || '')} · <span style="color:${p.ready ? 'var(--green)' : 'var(--red)'}">${p.ready ? 'ready' : 'waiting'}</span>${st.online.has(id) ? '' : ' · away'}</div></div></div>`).join('')}</div>`;
+    const r = Object.entries(st.players).filter(([, p]) => p.name && !p.kicked).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+    lobby.innerHTML = `<div class="sc muted" style="font-size:22px">Canton · 1760</div><h1>Sign on!</h1><div class="it muted" style="font-size:22px">Open the link on your phone and choose "Player".</div><div id="tvlobbylist">${r.map(([id, p]) => `<div class="card">${seal(p.animal)}<div style="text-align:left"><div>${esc(p.name)}</div><div class="small muted">${esc(p.house || '')} · <span style="color:${p.ready ? 'var(--green)' : 'var(--red)'}">${p.ready ? 'ready' : 'waiting'}</span>${st.online.has(id) ? '' : ' · away'}${leaderId() === id ? ' · ⚑ leads' : ''}</div></div></div>`).join('')}</div>`;
     side.innerHTML = `<h1>Taipan</h1><div class="it muted">Goal: ${E.CFG.goalKg} kg of gold in the vault in Canton.</div><div class="note">${r.length} trading ${r.length === 1 ? 'house' : 'houses'} in the book, ${r.filter(([, p]) => p.ready).length} ready.</div>${host}<details class="small"><summary>Technical</summary>${diagHtml()}</details>`;
   } else {
     const inPort = g.players.filter(p => !p.dest);
@@ -552,8 +555,8 @@ function renderTv() {
       const atSea = g.players.filter(p => p.dest);
       const greens = inPort.filter(p => ready(p.id)).length;
       pm.innerHTML = `<div class="sc muted" style="font-size:22px">${esc(cap(monthName(g.month)))} · in port</div><h1>${greens === inPort.length ? 'The fleet is ready' : 'The merchants are trading'}</h1>
-        <div class="pmgrid">${inPort.map(pl => { const p = st.players[pl.id] || {}; const on = ready(pl.id); return `<div class="pmcard ${on ? 'on' : ''}">${lantern(on, true)}${seal(p.animal)}<div class="nm">${esc(p.name || pl.name)}</div><div class="small muted">in ${esc(E.P[pl.port].name)}</div><div class="st">${on ? 'Ready to sail' : esc(p.stepMonth === mkey(g) && p.step ? p.step : 'Arriving in port')}${st.online.has(pl.id) ? '' : ' · away'}</div></div>`; }).join('')}</div>
-        <div class="it" style="font-size:22px">${greens === inPort.length ? (goSignal(g) ? 'Hoisting the sails…' : 'All lanterns are green. Press "To new adventures!" on any phone.') : `The fleet sails when every lantern is green (${greens} of ${inPort.length}).`}</div>${greens === inPort.length && !goSignal(g) ? '<button class="main" id="tvGo" style="width:auto;padding:0 36px;text-shadow:none">To new adventures!</button>' : ''}
+        <div class="pmgrid">${inPort.map(pl => { const p = st.players[pl.id] || {}; const on = ready(pl.id); return `<div class="pmcard ${on ? 'on' : ''}">${lantern(on, true)}${seal(p.animal)}<div class="nm">${esc(p.name || pl.name)}</div><div class="small muted">in ${esc(E.P[pl.port].name)}</div>${placeHtml(g, pl, p, on)}<div class="st">${on ? (p.order && p.order.job ? 'Staying to work' : 'Ready to sail') : esc(p.stepMonth === mkey(g) && p.step ? p.step : 'Arriving in port')}${st.online.has(pl.id) ? '' : ' · away'}${leaderId() === pl.id ? ' · ⚑' : ''}</div></div>`; }).join('')}</div>
+        <div class="it" style="font-size:22px">${greens === inPort.length ? (goSignal(g) ? 'Hoisting the sails…' : 'All lanterns are green. Press "To new adventures!" on any phone.') : `The fleet sails when every lantern is green (${greens} of ${inPort.length}).${leaderId() ? ` Stuck? ${esc(pname(leaderId()))} can push on from the ⚑ Lead menu.` : ''}`}</div>${greens === inPort.length && !goSignal(g) ? '<button class="main" id="tvGo" style="width:auto;padding:0 36px;text-shadow:none">To new adventures!</button>' : ''}
         ${atSea.length ? `<div class="small muted" style="font-size:17px">At sea: ${atSea.map(pl => `${esc(pname(pl.id))}, bound for ${esc(E.P[pl.dest].name)}`).join(' · ')}</div>` : ''}`;
     }
     const news = (g.log || []).filter(e => (e.m === g.month && !st.anim) || e.m === g.month - 1).slice(-6).reverse();
@@ -778,7 +781,7 @@ function hostQual(force) {
 
 // ---------- the host computes ----------
 function startGame() {
-  const ps = Object.entries(st.players).filter(([, p]) => p.ready && p.name).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+  const ps = Object.entries(st.players).filter(([, p]) => p.ready && p.name && !p.kicked).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
   const game = E.newGame({ seed: (Date.now() % 1e9) | 0, players: ps.map(([id, p]) => ({ id, name: p.name })) });
   st.shown = null; stopAnim();
   const rounds = ls.qrounds ?? 3;
@@ -836,7 +839,7 @@ async function boot() {
   });
   c.use('db').then(db => {
     st.db = db; render(); if (!db) return;
-    db.collection('players').onSnapshot(snap => { const next = {}; for (const d of snap.docs) next[d.id] = d.data(); st.players = next; render(); hostStep(false); }, () => {});
+    db.collection('players').onSnapshot(snap => { const next = {}; for (const d of snap.docs) next[d.id] = d.data(); st.players = next; render(); hostCmds(); hostStep(false); }, () => {});
     db.doc('game/state').onSnapshot(snap => {
       const d = snap.exists ? snap.data() : null;
       const prevMonth = st.game ? st.game.month : null;
@@ -973,6 +976,70 @@ function copyText(t, b) { const done = () => { if (b) { const o = b.textContent;
 const DEDICATION = `This game is dedicated to, and based on, <b>Taipan!</b> by Art Canfil, first written for the TRS-80 in 1979 and published for the Apple II in 1982. Steve Wozniak once told him: “Taipan's my favorite game!” Check out the original and play it online at <a href="https://taipangame.com/" target="_blank" rel="noopener">taipangame.com</a>.`;
 function addDedication(parent, id) { if (!parent || $(id)) return; const d = document.createElement('div'); d.id = id; d.className = 'dedication it'; d.innerHTML = DEDICATION; parent.appendChild(d); }
 
+// ---------- the leader: one player's phone can start the game, push on and remove players ----------
+const activePlayers = () => Object.entries(st.players).filter(([, p]) => p && p.name && !p.kicked).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+function leaderId() { const ps = activePlayers().filter(([id]) => st.phase === 'lobby' || !st.game || st.game.players.some(x => x.id === id)); const m = ps.find(([, p]) => p.lead); return m ? m[0] : ps.length ? ps[0][0] : null; }
+const iLead = () => !!st.uid && leaderId() === st.uid;
+const isHostTab = () => st.isOwner && (st.view === 'tv' || (st.view === 'phone' && !st.tvOpen));
+function sendCmd(k, arg) { if (isHostTab()) return doCmd({ k, arg }); writeMine({ cmd: { k, arg: arg ?? null, id: Math.random().toString(36).slice(2), at: Date.now() } }); toast(k === 'kick' ? 'Removing…' : k === 'lead' ? 'Handing over…' : 'Sent to the host.'); }
+function hostCmds() { // the host carries out what the leader asks, once
+  if (!isHostTab()) return; st.cmdDone = st.cmdDone || {};
+  for (const [id, p] of Object.entries(st.players)) { const c = p && p.cmd; if (!c || c.done || st.cmdDone[c.id]) continue; st.cmdDone[c.id] = 1;
+    writeDoc('players/' + id, { ...p, cmd: { ...c, done: true } }); if (id === leaderId()) doCmd(c); }
+}
+function doCmd(c) {
+  if (c.k === 'start' && st.phase === 'lobby') { if (c.arg != null) { ls.qrounds = +c.arg; save(); } if (activePlayers().some(([, p]) => p.ready)) startGame(); }
+  else if (c.k === 'force' && (st.phase === 'play' || st.phase === 'qual')) hostStep(true);
+  else if (c.k === 'kick') kickPlayer(c.arg);
+  else if (c.k === 'lead') for (const [id, p] of Object.entries(st.players)) { if (!!p.lead !== (id === c.arg)) writeDoc('players/' + id, { ...p, lead: id === c.arg }); }
+}
+function kickPlayer(id) {
+  const p = st.players[id]; if (!p) return;
+  const g = st.game;
+  if (g && st.phase !== 'lobby' && g.players.some(x => x.id === id)) {
+    if ((g.battles || []).some(b => b.pid === id) || st.busy) { toast(`${p.name} is in the middle of a battle. Try again in a moment.`); return; }
+    const next = clone(g); next.players = next.players.filter(x => x.id !== id);
+    addLog(next, null, "left", `${p.name} has left the game.`);
+    if (!next.players.length) writeGame('lobby', null); else writeGame(st.phase, next);
+  }
+  writeDoc('players/' + id, { ...p, kicked: true, ready: false, order: null, qpick: null, lead: false, cmd: null }).then(() => hostStep(false));
+}
+function addLog(g, who, kind, text) { g.log = g.log || []; g.log.push({ m: g.month, who, kind, text, ok: true }); }
+function leadHtml() { // the leader's (and the host's) controls
+  const lobby = st.phase === 'lobby', g = st.game, me_ = st.uid;
+  const status = id => { if (lobby) { const p = st.players[id]; return p.ready ? 'ready' : 'not ready'; }
+    const pl = g && g.players.find(x => x.id === id); if (!pl) return 'joins next game'; if (st.phase === 'qual') { const x = st.players[id]; return x.qpick && x.qpick.key === qkey(g) ? 'has chosen' : 'choosing'; }
+    if (pl.dest) return `at sea → ${E.P[pl.dest].name}`; const x = st.players[id]; return x.order && x.order.month === mkey(g) && x.ready ? 'ready to sail' : (x.stepMonth === mkey(g) && x.step ? x.step.toLowerCase() : 'in port'); };
+  const rows = activePlayers().map(([id, p]) => `<div class="row lrow">${seal(p.animal)}<div class="grow"><div>${esc(p.name)}${id === leaderId() ? ' <span class="small">⚑</span>' : ''}</div><div class="small muted">${esc(status(id))}${st.online.has(id) ? '' : ' · away'}</div></div>${id !== me_ ? `${id !== leaderId() ? `<button data-lcmd="lead" data-arg="${esc(id)}" class="sm">Make leader</button>` : ''}<button data-lcmd="kick" data-arg="${esc(id)}" class="sm warn">${st.kickSure && st.kickSure.id === id && Date.now() - st.kickSure.at < 5000 ? 'Sure? Tap again' : 'Remove'}</button>` : ''}</div>`).join('');
+  const rounds = ls.qrounds ?? 3, anyReady = activePlayers().some(([, p]) => p.ready);
+  const top = lobby
+    ? `<div class="small muted">Qualification rounds</div><div class="seg" style="grid-template-columns:repeat(3,1fr)">${[[3, '3 rounds'], [5, '5 rounds'], [0, 'Skip']].map(([k, n]) => `<button data-lqr="${k}" class="${rounds === k ? 'on' : ''}" style="min-height:34px;font-size:14px">${n}</button>`).join('')}</div><button class="dark" data-lcmd="start" ${anyReady ? '' : 'disabled'} style="width:100%;margin-top:6px">Start the game</button>`
+    : `<button class="dark" data-lcmd="force" style="width:100%">Go on without waiting</button><div class="small muted it">Use it when someone is stuck: anyone who hasn't finished stays in port this month, and battles go to the captain.</div>`;
+  return `<div class="card leadcard">${top}<h2 style="margin:10px 0 4px">Players</h2>${rows}<div class="small muted it" style="margin-top:6px">Remove someone who has left, so the rest can play on. They can join the next game.</div></div>`;
+}
+document.addEventListener('click', e => {
+  const q = e.target.closest('[data-lqr]'); if (q) { ls.qrounds = +q.dataset.lqr; save(); render(); return; }
+  const b = e.target.closest('[data-lcmd]'); if (!b) return;
+  const k = b.dataset.lcmd, arg = b.dataset.arg;
+  if (k === 'kick' && !(st.kickSure && st.kickSure.id === arg && Date.now() - st.kickSure.at < 5000)) { st.kickSure = { id: arg, at: Date.now() }; setTimeout(() => { render(); if ($('hostLead')) $('hostLead').innerHTML = `<summary><b>Players and control</b></summary>` + leadHtml(); }, 0); setTimeout(render, 5100); return; }
+  st.kickSure = null;
+  sendCmd(k, k === 'start' ? (ls.qrounds ?? 3) : arg);
+});
+// ---------- on the TV: where each merchant is in port ----------
+const PLACE_SVG = {
+  market: `<svg viewBox="0 0 48 40"><path d="M4 14h40l-4-9H8z" fill="#9b2d20"/><path d="M4 14q5 5 10 0q5 5 10 0q5 5 10 0q5 5 10 0" fill="#c08a2a"/><rect x="8" y="18" width="32" height="16" fill="#e8d6a8" stroke="#3b2a14" stroke-width="2"/><circle cx="16" cy="26" r="3" fill="#4d6b2f"/><circle cx="24" cy="26" r="3" fill="#c08a2a"/><circle cx="32" cy="26" r="3" fill="#9b2d20"/></svg>`,
+  yard: `<svg viewBox="0 0 48 40"><path d="M6 26h36l-6 9H12z" fill="#3b2a14"/><path d="M14 26V12l14 14z" fill="#e8d6a8" stroke="#3b2a14" stroke-width="1.5"/><path d="M32 4l8 8-3 3-8-8z" fill="#6b5536"/><path d="M33 13L20 26" stroke="#6b5536" stroke-width="3"/></svg>`,
+  harbour: `<svg viewBox="0 0 48 40"><circle cx="24" cy="9" r="4" fill="none" stroke="#3b2a14" stroke-width="2.5"/><path d="M24 13v20M14 20h20M10 26q2 8 14 8q12 0 14-8" fill="none" stroke="#3b2a14" stroke-width="2.5"/></svg>`
+};
+function placeHtml(g, pl, p, ready) {
+  const s = p.stepMonth === mkey(g) ? (p.step || '') : '', t = TAVERNS[pl.port] || ['The Harbour Inn', '', 'anchor'];
+  if (ready || /depart/i.test(s)) return `<div class="place">${PLACE_SVG.harbour}<span>at the harbour office</span></div>`;
+  if (/tavern/i.test(s)) return `<div class="place tav">${signboard(t[2], t[0])}<span>in ${esc(t[0])}</span></div>`;
+  if (/market/i.test(s)) return `<div class="place">${PLACE_SVG.market}<span>haggling at the market</span></div>`;
+  if (/yard/i.test(s)) return `<div class="place">${PLACE_SVG.yard}<span>at the shipyard</span></div>`;
+  return '';
+}
+
 // ---------- the TV's side panel is a drawer: open in the lobby, tucked away during play ----------
 { const q = new URLSearchParams(location.search); if (q.has('dev')) { ls.dev = q.get('dev') !== '0'; save(); } } // ?dev=1 shows the phone/TV switch online
 function sideDrawer() {
@@ -1013,12 +1080,18 @@ function sideDrawer() {
     if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
     if (st.phase === 'lobby' && !$('lobbyTour')) { const lb = $('tvlobby'); if (lb) { const b = document.createElement('button'); b.id = 'lobbyTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const h = lb.querySelector('h1'); h ? h.after(b) : lb.prepend(b); } }
     if (st.phase === 'lobby') addDedication($('tvlobby'), 'dedTv');
+    if (st.isOwner && st.phase !== 'end' && !$('hostLead')) { const d = document.createElement('details'); d.id = 'hostLead'; d.className = 'card small'; d.innerHTML = `<summary><b>Players and control</b></summary>` + leadHtml(); $('side').appendChild(d); }
     sideDrawer();
   };
+  const q0 = renderQualPhone;
+  renderQualPhone = function (head, body, foot) { q0(head, body, foot); if (iLead()) { const d = document.createElement('details'); d.className = 'card'; d.innerHTML = `<summary><b>⚑ Lead</b></summary>` + leadHtml(); body.appendChild(d); } };
   renderPhoneLobby = function (head, body, foot) {
     ph0(head, body, foot);
     if (window.tpRoom && window.tpRoom() && !$('invitePh')) { const link = location.origin + location.pathname + '?g=' + window.tpRoom(), b = document.createElement('button'); b.id = 'invitePh'; b.textContent = navigator.share ? 'Invite someone…' : 'Copy the invite link'; b.style.cssText = 'width:100%;margin:10px 0 0';
       b.onclick = () => navigator.share ? navigator.share({ title: 'Taipan!', text: inviteText(''), url: link }).catch(() => {}) : copyText(link, b); body.insertBefore(b, body.firstChild); }
+    if (iLead() && !$('leadLobby')) { const d = document.createElement('div'); d.id = 'leadLobby'; d.innerHTML = `<h2 style="margin:14px 0 6px">⚑ You lead this game</h2>` + leadHtml(); body.appendChild(d); }
+    else if ($('leadLobby')) { const d = $('leadLobby'); if (!iLead()) d.remove(); else d.innerHTML = `<h2 style="margin:14px 0 6px">⚑ You lead this game</h2>` + leadHtml(); }
+    { const mine = st.players[st.uid] || {}, n = $('kickNote'); if (mine.kicked && !n) { const d = document.createElement('div'); d.id = 'kickNote'; d.className = 'note'; d.textContent = 'You were taken out of the last game. Press "I am ready" to join the next one.'; body.insertBefore(d, body.firstChild); } else if (!mine.kicked && n) n.remove(); }
     addDedication(body, 'dedPh');
     if (!$('openPTour')) { const b = document.createElement('button'); b.id = 'openPTour'; b.textContent = 'How to play'; b.style.cssText = 'width:100%;margin:10px 0'; b.onclick = openPhoneTour; body.insertBefore(b, body.firstChild); }
   };
