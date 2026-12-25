@@ -200,11 +200,22 @@ const JOBS = [
   { id: 'smuggle', tier: 2, name: 'Smuggle silver past the customs boat', pay: [450, 900], p: .45, fail: 'Caught by the customs boat! Fined 150 taels.', fine: 150, opts: [{ id: 'bribe', label: 'Bribe the customs man', cost: 60, p: .7 }, { id: 'row', label: 'Row for your life', cost: 0, p: .45 }] },
   { id: 'opium', tier: 2, name: 'Run a chest of opium ashore at night', pay: [380, 750], p: .5, fail: 'The chest was seized. Fined 200 taels.', fine: 200 },
   { id: 'salvage', tier: 2, name: 'Dive on a wreck outside the harbour', pay: [220, 650], p: .55, fail: 'Nothing but sand and a bad cut. The doctor took 60 taels.', fine: 60 }
+,
+  // inland: no harbour, no lighters, but kilns, caravans and the river
+  { id: 'kiln', land: 1, tier: 0, name: 'Stoke the dragon kilns through the night', pay: [40, 70], p: .95, fail: 'You dozed off and a whole firing cracked. No pay.' },
+  { id: 'crates', land: 1, tier: 0, name: 'Pack porcelain in straw and tea crates', pay: [35, 65], p: .96, fail: 'You broke a stack of bowls. The cost came out of your pay.' },
+  { id: 'chair', land: 1, tier: 0, name: 'Carry a sedan chair for a kiln master', pay: [45, 75], p: .92, fail: 'The kiln master was too heavy and too stingy. No pay.' },
+  { id: 'patterns', land: 1, tier: 1, name: 'Copy glaze patterns for a rival kiln', pay: [100, 170], p: .7, fail: 'Caught sketching. You were thrown out with nothing.', bonus: 'gossip' },
+  { id: 'caravan', land: 1, tier: 1, name: 'Guard a porcelain caravan to the river', pay: [150, 270], p: .7, fail: 'Bandits in the hills. The doctor took 70 taels.', fine: 70 },
+  { id: 'crickets', land: 1, tier: 1, name: 'Bet on the cricket fights', pay: [80, 240], p: .55, fail: 'Your cricket ran away: −80 taels.', fine: 80 },
+  { id: 'imperial', land: 1, tier: 2, name: 'Smuggle imperial-grade porcelain out of the imperial kiln', pay: [450, 900], p: .45, fail: 'The kiln guards caught you. Fined 160 taels.', fine: 160, opts: [{ id: 'bribe', label: 'Bribe the gate guard', cost: 60, p: .7 }, { id: 'wall', label: 'Over the wall at night', cost: 0, p: .45 }] },
+  { id: 'rapids', land: 1, tier: 2, name: 'Raft a cargo down the rapids', pay: [380, 750], p: .5, fail: 'The raft broke up on the rocks. You paid 150 taels for the lost cargo.', fine: 150 },
+  { id: 'seconds', land: 1, tier: 2, name: 'Buy up a misfired kiln batch and sell it as perfect', pay: [220, 650], p: .55, fail: 'The buyer saw the cracks. You had to pay him back 60 taels.', fine: 60 }
 ];
 const JOB = Object.fromEntries(JOBS.map(j => [j.id, j]));
 function jobsFor(game, pid) { // three offers this month: one safe, one middling, one risky
   const pl = game.players.find(p => p.id === pid); let h = (game.seed ^ (game.month * 7919)) >>> 0; for (const c of pid + pl.port) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
-  const r = rng(h); return [0, 1, 2].map(t => r.pick(JOBS.filter(j => j.tier === t)));
+  const r = rng(h); const land = !!P[pl.port].inland; return [0, 1, 2].map(t => r.pick(JOBS.filter(j => j.tier === t && !j.land === !land)));
 }
 function work(game, pid, jobId, optId) {
   const pl = game.players.find(p => p.id === pid), j = JOB[jobId]; if (!j) return;

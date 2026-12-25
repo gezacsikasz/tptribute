@@ -250,9 +250,9 @@ function portrait(c, size = 64) {
     <ellipse cx="50" cy="46" rx="21" ry="25" fill="${S}" stroke="${ink}" stroke-width="2"/>
     ${c.hat === 'tricorn' || c.hat === 'cap' || c.hat === 'songkok' ? `<path d="M30 36 Q50 26 70 36" stroke="${hair}" stroke-width="5" fill="none"/>` : ''}
     <path d="M38 41 Q42 38 46 41M54 41 Q58 38 62 41" stroke="${ink}" stroke-width="2" fill="none"/>
-    <circle cx="42" cy="46" r="2.2" fill="${ink}"/><circle cx="58" cy="46" r="2.2" fill="${ink}"/>
+    <g class="eyes" style="animation-delay:-${(c.n.length * 0.73) % 4}s"><circle cx="42" cy="46" r="2.2" fill="${ink}"/><circle cx="58" cy="46" r="2.2" fill="${ink}"/></g>
     <path d="M50 47 Q47 55 50 56 Q52 56 53 55" stroke="${ink}" stroke-width="1.6" fill="none"/>
-    ${beards[c.beard] || ''}<path d="M44 62 Q50 ${c.p === 'she' ? 65 : 64} 56 62" stroke="${c.p === 'she' ? '#9b2d20' : ink}" stroke-width="2" fill="none"/>
+    ${beards[c.beard] || ''}<path class="mouth" d="M44 62 Q50 ${c.p === 'she' ? 65 : 64} 56 62" stroke="${c.p === 'she' ? '#9b2d20' : ink}" stroke-width="2" fill="none"/>
     ${c.patch ? `<path d="M30 40 L70 34" stroke="#1f1a14" stroke-width="1.5"/><ellipse cx="58" cy="45" rx="6" ry="5" fill="#1f1a14"/>` : ''}${hats[c.hat] || ''}</g></svg>`;
 }
 // the hanging sign of each tavern
@@ -294,8 +294,8 @@ function tavernScene(game, pid) {
   const folk = pickFolk.map((c, i) => { let a = topic(), b = topic(), guard = 0; while (b.id === a.id && guard++ < 5) b = topic(); return { id: 'f' + i, c, topics: [a, b] }; });
   const [name, keeper, sign] = TAVERNS[pl.port] || ['The Harbour Inn', 'The innkeeper', 'anchor'];
   let deal = null;
-  if (r.chance(.6)) { const port = r.pick(far.filter(p => !p.inland)), cands = E.GOODS.filter(g => E.factor(port.id, g.id) <= 1 && g.base >= 30), gd = r.pick(cands.length ? cands : E.GOODS);
-    deal = { id: 'deal', price: 250, title: `A merchant in ${port.name} will sell you ${gd.name.toLowerCase()} at half price.`, answer: `Insider deal: buy ${gd.name.toLowerCase()} at half price in ${port.name}. Used up after one purchase.`, card: { port: port.id, good: gd.id, factor: .5 } }; }
+  { const port = r.pick(far), cands = E.GOODS.filter(g => E.factor(port.id, g.id) <= 1 && g.base >= 30), gd = r.pick(cands.length ? cands : E.GOODS);
+    deal = { id: 'deal', price: 250, title: `${r.pick(['A merchant', 'A widow who runs her late husband\'s trading house', 'A cousin of mine', 'An old shipmate', 'A temple steward with a full storeroom', 'A Hokkien trader'])} in ${port.name} will sell you ${gd.name.toLowerCase()} at half price.`, answer: `Insider deal: buy ${gd.name.toLowerCase()} at half price in ${port.name}. Used up after one purchase.`, card: { port: port.id, good: gd.id, factor: .5 } }; }
   return { key, name, keeper, sign, greet: `${keeper} ${GREET[r.int(0, GREET.length - 1)]}`, folk, deal, drink: drinkOf(pl.port) };
 }
 // what an informant says about a topic after n drinks (the same every time you ask)
@@ -320,23 +320,33 @@ function hearsay(game, scene, f, t, n) {
 }
 const CUES = ['', '{He} takes a long swallow and starts talking.', '{He} leans closer, quite sure of {him}self now.', '{He} wipes {his} mouth and lowers {his} voice.', '{His} eyes are going glassy.', '{He} is singing now, and the story keeps growing.'];
 const cue = (c, n) => { const [He, his, him] = PRON[c.p]; return CUES[n].replace('{He}', He).replace('{His}', his[0].toUpperCase() + his.slice(1)).replace('{his}', his).replace('{him}', him); };
+// a line that is new appears word by word while the speaker's mouth moves; afterwards it is plain text
+const spokenAt = new Map();
+function speak(text) {
+  const now = Date.now(); if (!spokenAt.has(text)) spokenAt.set(text, now);
+  const fresh = !REDUCED && now - spokenAt.get(text) < 3500;
+  if (!fresh) return { cls: '', html: esc(text) };
+  if (!speak.t) speak.t = setTimeout(() => { speak.t = 0; render(); }, 3600 - (now - spokenAt.get(text)));
+  return { cls: ' talking', html: text.split(' ').map((w, i) => `<span class="w" style="--i:${i}">${esc(w)} </span>`).join('') };
+}
 function tavernHtml(g, pl, pp, sent) {
   const sc = tavernScene(g, st.uid); if (!sc) return '';
   const talk = st.draft.talk || {}, notes = (pl.notes || []).slice().reverse(), cards = pl.cards || [];
   const folkHtml = sc.folk.map(f => {
     const t = talk[f.id] || {}, [He, his] = PRON[f.c.p], topic = f.topics.find(x => x.id === t.topic);
-    let inner;
+    let inner, talking = '';
     if (t.left) inner = `<div class="small muted it">You leave ${his === 'her' ? 'her' : 'him'} to ${his} drink.</div>`;
-    else if (!t.beers) inner = `<div class="say">"I could tell you about ${esc(f.topics[0].label)}… or about ${esc(f.topics[1].label)}. Thirsty work, talking."</div>
-      <div class="choices">${f.topics.map(x => `<button class="dark" data-talk="${f.id}" data-topic="${x.id}" ${sent || pp.cash < DRINK_PRICE ? 'disabled' : ''}>Buy a ${esc(sc.drink)} and ask about ${esc(x.label)} <span class="small">(${DRINK_PRICE} taels)</span></button>`).join('')}<button data-talk="${f.id}" data-leave="1" ${sent ? 'disabled' : ''}>No thanks</button></div>`;
-    else { const h = hearsay(g, sc, f, topic, t.beers);
-      inner = `<div class="small muted it">${t.beers} ${t.beers === 1 ? sc.drink : sc.drink.replace(/^(\w+)/, '$1s')} so far. ${esc(cue(f.c, t.beers))}</div><div class="say">"${esc(h.text)}"</div>
+    else if (!t.beers) { const sp = speak(`"I could tell you about ${f.topics[0].label}… or about ${f.topics[1].label}. Thirsty work, talking."`); talking = sp.cls; inner = `<div class="say">${sp.html}</div>
+      <div class="choices">${f.topics.map(x => `<button class="dark" data-talk="${f.id}" data-topic="${x.id}" ${sent || pp.cash < DRINK_PRICE ? 'disabled' : ''}>Buy a ${esc(sc.drink)} and ask about ${esc(x.label)} <span class="small">(${DRINK_PRICE} taels)</span></button>`).join('')}<button data-talk="${f.id}" data-leave="1" ${sent ? 'disabled' : ''}>No thanks</button></div>`; }
+    else { const h = hearsay(g, sc, f, topic, t.beers), sp = speak(`"${h.text}"`); talking = sp.cls;
+      inner = `<div class="small muted it">${t.beers} ${t.beers === 1 ? sc.drink : sc.drink.replace(/^(\w+)/, '$1s')} so far. ${esc(cue(f.c, t.beers))}</div><div class="say">${sp.html}</div>
         ${t.done ? `<div class="small muted it">Written in your notes.</div>` : `<div class="choices"><button class="dark" data-talk="${f.id}" data-more="1" ${sent || t.beers >= MAX_DRINKS || pp.cash < DRINK_PRICE ? 'disabled' : ''}>Another ${esc(sc.drink)}? <span class="small">(${DRINK_PRICE} taels)</span></button><button data-talk="${f.id}" data-done="1" ${sent ? 'disabled' : ''}>That's enough, thank you</button></div>`}`; }
-    return `<div class="card folk"><div class="row">${portrait(f.c)}<div class="grow"><div class="nm">${esc(f.c.n)}</div><div class="small muted">${esc(f.c.d)}</div></div></div>${inner}</div>`;
+    return `<div class="card folk${talking}"><div class="row">${portrait(f.c)}<div class="grow"><div class="nm">${esc(f.c.n)}</div><div class="small muted">${esc(f.c.d)}</div></div></div>${inner}</div>`;
   }).join('');
   const keeperC = { n: sc.keeper, ...(KEEPERS[st.game.players.find(p => p.id === st.uid).port] || { p: 'he', hat: 'skullcap', skin: '#d9ab80', coat: '#6b5536' }) };
-  const dealHtml = sc.deal ? `<div class="card folk" style="border-color:var(--red)"><div class="row">${portrait(keeperC, 48)}<div class="grow"><div class="nm">${esc(sc.keeper)}</div><div class="small muted">the innkeeper, quietly</div></div></div>
-      <div class="say">"${esc(sc.deal.title)} I can put you in touch. My word is good."</div>${st.draft.tavern.includes('deal') ? `<div class="answer">${esc(sc.deal.answer)}</div>` : `<div class="choices"><button class="dark" data-buyinfo="deal" ${sent || pp.cash < sc.deal.price ? 'disabled' : ''}>Pay for the introduction <span class="small">(${sc.deal.price} taels)</span></button></div>`}</div>` : '';
+  const dealSp = sc.deal && speak(`"${sc.deal.title} I can put you in touch. My word is good."`);
+  const dealHtml = sc.deal ? `<div class="card folk${dealSp.cls}" style="border-color:var(--red)"><div class="row">${portrait(keeperC, 48)}<div class="grow"><div class="nm">${esc(sc.keeper)}</div><div class="small muted">the innkeeper, quietly</div></div></div>
+      <div class="say">${dealSp.html}</div>${st.draft.tavern.includes('deal') ? `<div class="answer">${esc(sc.deal.answer)}</div>` : `<div class="choices"><button class="dark" data-buyinfo="deal" ${sent || pp.cash < sc.deal.price ? 'disabled' : ''}>Pay for the introduction <span class="small">(${sc.deal.price} taels)</span></button></div>`}</div>` : '';
   return `<div class="tavhead">${signboard(sc.sign, sc.name)}<div><h2 style="font-family:'Pirata One',serif;font-size:30px;line-height:1">${esc(sc.name)}</h2><div class="it muted small">${esc(sc.greet)}</div></div></div>
     ${folkHtml}${dealHtml}
     ${cards.length || notes.length ? `<section><h2>Your notes <span class="small muted it">only you see these</span></h2>
@@ -385,7 +395,7 @@ function renderBattle(head, body, foot, g, pl, b) {
     foot.__h = `<div class="note" style="text-align:center">${answered.choice === 'fight' ? `Fire! ${q != null ? (q > .8 ? 'A fine shot' : q < .3 ? 'A poor shot' : 'A fair shot') + ` (${Math.round(E.hitChance(q) * 100)}% per gun).` : ''}` : b.kind === 'prize' ? 'Let her go.' : 'Run for it!'} Watch the TV…</div>`;
   } else if (st.aiming === key) { // the aiming meter: stop the needle in the middle
     foot.__h = `<div class="small" style="text-align:center;margin-bottom:4px">Stop the needle in the gold for the best shot</div><div class="meter" id="meter"><i class="zone"></i><i class="needle" id="needle"></i></div><button class="main" id="fireNow" style="margin-top:8px">FIRE!</button>`;
-    const period = 1300, posAt = now => (1 - Math.cos((now - st.aimT0) / period * Math.PI * 2)) / 2;
+    const period = 1730, posAt = now => (1 - Math.cos((now - st.aimT0) / period * Math.PI * 2)) / 2;
     if (!st.aimLoop) { const run = now => { const n = $('needle'); if (!n || !st.aiming) { st.aimLoop = false; return; } n.style.left = posAt(now) * 100 + '%'; requestAnimationFrame(run); }; st.aimLoop = true; requestAnimationFrame(run); }
     $('fireNow').onclick = () => send('fight', Math.max(0, 1 - Math.abs(posAt(performance.now()) - .5) * 2));
   } else {
@@ -554,6 +564,9 @@ function renderTv() {
   if (st.phase === 'qual' && g && g.qual) { $('tv').classList.remove('sailing'); return renderQualTv(); }
   $('mapbox').style.transform = '';
   if (playing && !st.anim) maybeAnimate(g);
+  { let d = $('mapDate'); if (!d) { d = document.createElement('div'); d.id = 'mapDate'; $('mapbox').appendChild(d); }
+    const m = playing ? (st.anim && st.anim.month != null ? st.anim.month : g.month) : null, t = m == null ? '' : monthName(m);
+    d.hidden = !t; if (d.textContent !== t) d.textContent = t; }
   lobby.hidden = !!playing; win.hidden = st.phase !== 'end' || !!st.anim;
   if (!st.anim) {
     $('toks').innerHTML = playing ? g.players.map(pl => { const [x, y] = tokenPos(g, pl); return `<span class="seal tok ${pl.dest ? 'sea' : ''}" style="left:${x}%;top:${y}%;background:${tokColor(pl.id)}" title="${esc(pname(pl.id))}">${tokChar(pl.id)}</span>`; }).join('') : '';
@@ -634,7 +647,7 @@ function startAnim(from, to) {
   $('toks').innerHTML = to.players.map(pl => `<span class="seal tok anim ${pl.dest || (from.players.find(x => x.id === pl.id) || {}).dest ? 'sea' : ''}" id="tok-${pl.id}" style="background:${tokColor(pl.id)}">${tokChar(pl.id)}</span>`).join('');
   const bannerHtml = `<div id="banner"><div class="sc">${esc(cap(monthName(from.month)))} → ${esc(cap(monthName(to.month)))}</div><div class="bt">${to.players.some(pl => { const q = from.players.find(x => x.id === pl.id); return q && (q.dest || pl.dest || q.port !== pl.port); }) ? 'The fleet sails' : 'A month passes in port'}</div></div>`;
   $('fx').innerHTML = bannerHtml;
-  const a = st.anim = { start: performance.now(), raf: 0, cur: -1, phase: 'out', live: false, groups: null, t1: 0 };
+  const a = st.anim = { start: performance.now(), raf: 0, cur: -1, phase: 'out', live: false, groups: null, t1: 0, month: from && from.month != null ? from.month : null };
   const place = (id, f) => { const P = pos[id], el = $('tok-' + id); if (!el) return [0, 0];
     const [x, y] = P.leg ? routePoint(P.leg[0], P.leg[1], f <= .5 ? P.f0 + (P.fmid - P.f0) * f * 2 : P.fmid + ((P.f1 ?? P.fmid) - P.fmid) * (f - .5) * 2) : f <= .5 ? lerp(P.p0, P.mid, f * 2) : lerp(P.mid, P.end || P.mid, (f - .5) * 2);
     el.style.left = x + '%'; el.style.top = y + '%'; return [x, y]; };
