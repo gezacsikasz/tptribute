@@ -395,7 +395,7 @@ function renderBattle(head, body, foot, g, pl, b) {
     foot.__h = `<div class="note" style="text-align:center">${answered.choice === 'fight' ? `Fire! ${q != null ? (q > .8 ? 'A fine shot' : q < .3 ? 'A poor shot' : 'A fair shot') + ` (${Math.round(E.hitChance(q) * 100)}% per gun).` : ''}` : b.kind === 'prize' ? 'Let her go.' : 'Run for it!'} Watch the TV…</div>`;
   } else if (st.aiming === key) { // the aiming meter: stop the needle in the middle
     foot.__h = `<div class="small" style="text-align:center;margin-bottom:4px">Stop the needle in the gold for the best shot</div><div class="meter" id="meter"><i class="zone"></i><i class="needle" id="needle"></i></div><button class="main" id="fireNow" style="margin-top:8px">FIRE!</button>`;
-    const period = 1730, posAt = now => (1 - Math.cos((now - st.aimT0) / period * Math.PI * 2)) / 2;
+    const period = 2170, posAt = now => (1 - Math.cos((now - st.aimT0) / period * Math.PI * 2)) / 2;
     if (!st.aimLoop) { const run = now => { const n = $('needle'); if (!n || !st.aiming) { st.aimLoop = false; return; } n.style.left = posAt(now) * 100 + '%'; requestAnimationFrame(run); }; st.aimLoop = true; requestAnimationFrame(run); }
     $('fireNow').onclick = () => send('fight', Math.max(0, 1 - Math.abs(posAt(performance.now()) - .5) * 2));
   } else {
