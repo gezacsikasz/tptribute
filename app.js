@@ -155,7 +155,7 @@ function renderPhone() {
     else if (st.draft.dest) main += `<h2>On the voyage</h2><div class="seg" style="grid-template-columns:1fr 1fr">${[[false, 'Sail peacefully'], [true, 'Hunt for prizes']].map(([k, n]) => `<button data-hunt="${k ? 1 : 0}" class="${!!st.draft.hunt === k ? 'on' : ''}" ${sent ? 'disabled' : ''} style="font-size:14px">${n}</button>`).join('')}</div><div class="small muted it">Hunting: look for merchant junks to seize (booty and cargo), but pirates find you more often too. You can change this at sea.</div>`;
     main += receiptHtml() + `<div class="note">After departure: cash <b>${fmt(pp.cash)}</b> taels · hold ${used}/${cap} · gold ${pp.gold} kg</div>`;
   }
-  body.innerHTML = dots + main;
+  { const h = dots + main; if (body._h !== h || !body.firstChild || body.firstChild !== body._first) { body.innerHTML = h; body._h = h; body._first = body.firstChild; } } // unchanged: keep the buttons, so a tap isn't lost mid-render
   if ($('openLog')) $('openLog').onclick = () => { st.showLog = true; st.showInv = false; render(); };
   if ($('openInv')) $('openInv').onclick = () => { st.showInv = true; st.showLog = false; st.showLead = false; render(); };
   if ($('openLead')) $('openLead').onclick = () => { st.showLead = true; st.showInv = false; st.showLog = false; render(); };
@@ -1005,6 +1005,12 @@ function kickPlayer(id) {
   writeDoc('players/' + id, { ...p, kicked: true, ready: false, order: null, qpick: null, lead: false, cmd: null }).then(() => hostStep(false));
 }
 function addLog(g, who, kind, text) { g.log = g.log || []; g.log.push({ m: g.month, who, kind, text, ok: true }); }
+function keptPanel(id, title, cls) { // a fold-out panel that survives re-renders: stays open, and its buttons are only rebuilt when something changed
+  st.kept = st.kept || {}; let d = st.kept[id];
+  if (!d) { d = document.createElement('details'); d.id = id; d.className = cls; d.innerHTML = `<summary><b>${esc(title)}</b></summary><div class="kbody"></div>`; st.kept[id] = d; }
+  const bd = d.querySelector('.kbody'), h = leadHtml(); if (bd.dataset.h !== h) { bd.innerHTML = h; bd.dataset.h = h; }
+  return d;
+}
 function leadHtml() { // the leader's (and the host's) controls
   const lobby = st.phase === 'lobby', g = st.game, me_ = st.uid;
   const status = id => { if (lobby) { const p = st.players[id]; return p.ready ? 'ready' : 'not ready'; }
@@ -1021,7 +1027,7 @@ document.addEventListener('click', e => {
   const q = e.target.closest('[data-lqr]'); if (q) { ls.qrounds = +q.dataset.lqr; save(); render(); return; }
   const b = e.target.closest('[data-lcmd]'); if (!b) return;
   const k = b.dataset.lcmd, arg = b.dataset.arg;
-  if (k === 'kick' && !(st.kickSure && st.kickSure.id === arg && Date.now() - st.kickSure.at < 5000)) { st.kickSure = { id: arg, at: Date.now() }; setTimeout(() => { render(); if ($('hostLead')) $('hostLead').innerHTML = `<summary><b>Players and control</b></summary>` + leadHtml(); }, 0); setTimeout(render, 5100); return; }
+  if (k === 'kick' && !(st.kickSure && st.kickSure.id === arg && Date.now() - st.kickSure.at < 5000)) { st.kickSure = { id: arg, at: Date.now() }; setTimeout(render, 0); setTimeout(render, 5100); return; }
   st.kickSure = null;
   sendCmd(k, k === 'start' ? (ls.qrounds ?? 3) : arg);
 });
@@ -1080,17 +1086,17 @@ function sideDrawer() {
     if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
     if (st.phase === 'lobby' && !$('lobbyTour')) { const lb = $('tvlobby'); if (lb) { const b = document.createElement('button'); b.id = 'lobbyTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const h = lb.querySelector('h1'); h ? h.after(b) : lb.prepend(b); } }
     if (st.phase === 'lobby') addDedication($('tvlobby'), 'dedTv');
-    if (st.isOwner && st.phase !== 'end' && !$('hostLead')) { const d = document.createElement('details'); d.id = 'hostLead'; d.className = 'card small'; d.innerHTML = `<summary><b>Players and control</b></summary>` + leadHtml(); $('side').appendChild(d); }
+    if (st.isOwner && st.phase !== 'end') $('side').appendChild(keptPanel('hostLead', 'Players and control', 'card small'));
     sideDrawer();
   };
   const q0 = renderQualPhone;
-  renderQualPhone = function (head, body, foot) { q0(head, body, foot); if (iLead()) { const d = document.createElement('details'); d.className = 'card'; d.innerHTML = `<summary><b>⚑ Lead</b></summary>` + leadHtml(); body.appendChild(d); } };
+  renderQualPhone = function (head, body, foot) { q0(head, body, foot); if (iLead()) body.appendChild(keptPanel('qualLead', '⚑ Lead', 'card')); };
   renderPhoneLobby = function (head, body, foot) {
     ph0(head, body, foot);
     if (window.tpRoom && window.tpRoom() && !$('invitePh')) { const link = location.origin + location.pathname + '?g=' + window.tpRoom(), b = document.createElement('button'); b.id = 'invitePh'; b.textContent = navigator.share ? 'Invite someone…' : 'Copy the invite link'; b.style.cssText = 'width:100%;margin:10px 0 0';
       b.onclick = () => navigator.share ? navigator.share({ title: 'Taipan!', text: inviteText(''), url: link }).catch(() => {}) : copyText(link, b); body.insertBefore(b, body.firstChild); }
-    if (iLead() && !$('leadLobby')) { const d = document.createElement('div'); d.id = 'leadLobby'; d.innerHTML = `<h2 style="margin:14px 0 6px">⚑ You lead this game</h2>` + leadHtml(); body.appendChild(d); }
-    else if ($('leadLobby')) { const d = $('leadLobby'); if (!iLead()) d.remove(); else d.innerHTML = `<h2 style="margin:14px 0 6px">⚑ You lead this game</h2>` + leadHtml(); }
+    if (iLead()) { let d = $('leadLobby'); if (!d) { d = document.createElement('div'); d.id = 'leadLobby'; body.appendChild(d); } const h = `<h2 style="margin:14px 0 6px">⚑ You lead this game</h2>` + leadHtml(); if (d.dataset.h !== h) { d.innerHTML = h; d.dataset.h = h; } }
+    else if ($('leadLobby')) $('leadLobby').remove();
     { const mine = st.players[st.uid] || {}, n = $('kickNote'); if (mine.kicked && !n) { const d = document.createElement('div'); d.id = 'kickNote'; d.className = 'note'; d.textContent = 'You were taken out of the last game. Press "I am ready" to join the next one.'; body.insertBefore(d, body.firstChild); } else if (!mine.kicked && n) n.remove(); }
     addDedication(body, 'dedPh');
     if (!$('openPTour')) { const b = document.createElement('button'); b.id = 'openPTour'; b.textContent = 'How to play'; b.style.cssText = 'width:100%;margin:10px 0'; b.onclick = openPhoneTour; body.insertBefore(b, body.firstChild); }
