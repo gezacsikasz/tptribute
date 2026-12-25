@@ -27,19 +27,33 @@ const h = location.hash.slice(1);
 show(h === 'tv' ? 'tv' : (h === 'spelare' || h === 'player') ? 'phone' : (ls.view || 'start'));
 
 // ---------- order: spelarens plan för hamnbesöket ----------
-const emptyDraft = () => ({ tavern: [], talk: {}, trade: {}, repair: false, guns: 0, ship: null, gold: 0, tribute: false, dest: undefined, stance: ls.stance || 'auto', job: null, hunt: false });
+const emptyCur = () => ({ buy: [], steal: null, sell: [], consign: {}, withdraw: [], bids: {}, agent: 0, recall: false, appr: { drinks: 0, asked: [] }, bank: { appraise: [], pawn: [], redeem: [] }, prison: { talk: {}, bribe: false, escape: false } });
+const emptyDraft = () => ({ cur: emptyCur(), tavern: [], talk: {}, trade: {}, repair: false, guns: 0, ship: null, gold: 0, tribute: false, dest: undefined, stance: ls.stance || 'auto', job: null, hunt: false });
 // base = the game as it stood when the player saw the tavern (offers are computed from it)
 function applyOrder(game, pid, o, base, track) {
   const pl = game.players.find(p => p.id === pid); let c = pl.cash;
   const step = name => { if (track && pl.cash !== c) track(name, pl.cash - c); c = pl.cash; };
+  E.collect(game, pid); // whatever an agent bought for you here comes aboard
+  if (E.jailed(game, pl)) { applyPrison(game, pid, o, base); step('Prison'); pl.stance = o.stance || 'auto'; return; }
   const sc = (o.talk || (o.tavern && o.tavern.length)) ? tavernScene(base || game, pid) : null;
   if (sc) {
     for (const [fid, t] of Object.entries(o.talk || {})) { const f = sc.folk.find(x => x.id === fid), tp = f && f.topics.find(x => x.id === t.topic); if (!tp || !t.beers) continue; const h = hearsay(base || game, sc, f, tp, t.beers); E.payTavern(game, pid, t.beers * DRINK_PRICE, null, { text: `${f.c.n}: "${h.text}"`, kind: 'hearsay' }); }
     if ((o.tavern || []).includes('deal') && sc.deal) E.payTavern(game, pid, sc.deal.price, sc.deal.card, { text: sc.deal.answer, kind: 'deal' });
   }
+  const cu = o.cur;
+  if (cu && cu.appr && cu.appr.drinks) { E.payTavern(game, pid, cu.appr.drinks * DRINK_PRICE, null, null);
+    const a = appraiserOf(pl.port), list = viewable(base || game, pl);
+    for (const q of cu.appr.asked || []) { const v = list.find(x => x.it.id === q.id); if (!v) continue; const j = E.judge(v.it, 'appr' + pl.port, APPR_REL[q.n]);
+      const own = (pl.items || []).find(i => i.id === q.id); if (own) own.known = { by: a.n, m: game.month, ...j };
+      E.payTavern(game, pid, 0, null, { text: `${a.n} on the ${lname(v.it)} (${v.where}): ${j.genuine ? 'genuine' : j.kind === 'seal' ? 'false mark' : j.kind === 'repaired' ? 'repaired' : 'a copy'}, ${fmt(j.lo)}–${fmt(j.hi)} taels`, kind: 'appraisal' }); } }
+  if (cu && cu.recall) E.recallAgent(game, pid);
+  if (cu && cu.agent > 0) E.hireAgent(game, pid, cu.agent);
   step('Tavern');
   for (const [g, d] of Object.entries(o.trade || {})) if (d < 0) E.sell(game, pid, g, -d);
   step('Sales');
+  applyCurios(game, pid, o, base);
+  if (cu && cu.appr) { const a = appraiserOf(pl.port), list = viewable(base || game, pl); for (const q of cu.appr.asked || []) { const own = (pl.items || []).find(i => i.id === q.id), v = list.find(x => x.it.id === q.id); if (own && v && !own.known) own.known = { by: a.n, m: game.month, ...E.judge(v.it, 'appr' + pl.port, APPR_REL[q.n]) }; } }
+  step('Valuables');
   if (o.ship) E.buyShip(game, pid, o.ship);
   step('New ship (after trade-in)');
   if (o.repair) E.repair(game, pid);
@@ -57,7 +71,7 @@ function applyOrder(game, pid, o, base, track) {
 }
 function goSignal(g) { const k = mkey(g); return st.goLocal === k || Object.values(st.players).some(p => p && p.go === k); }
 function me(game) { return game && game.players.find(p => p.id === st.uid); }
-function preview(track) { const g = clone(st.game); applyOrder(g, st.uid, st.draft, st.game, track); return { g, pl: me(g) }; }
+function preview(track) { const g = clone(st.game); g._preview = true; applyOrder(g, st.uid, st.draft, st.game, track); return { g, pl: me(g) }; }
 
 // ---------- skriva ----------
 let chain = Promise.resolve();
@@ -102,14 +116,15 @@ function renderPhone() {
   }
   if (st.draftMonth !== mkey(g)) { // a new month: pick up a draft kept on this device (the phone may have reloaded the page), else start empty
     const kept = ls.draft && ls.draft.key === mkey(g) + '|' + st.uid ? ls.draft : null;
-    st.draft = kept ? { ...emptyDraft(), ...kept.d } : emptyDraft(); st.draftMonth = mkey(g); st.stepIdx = kept ? kept.step || 0 : 0; st.showLog = false; st.showInv = false; }
+    st.draft = kept ? { ...emptyDraft(), ...kept.d } : emptyDraft(); st.draft.cur = { ...emptyCur(), ...(st.draft.cur || {}) }; st.draftMonth = mkey(g); st.stepIdx = kept ? kept.step || 0 : 0; st.showLog = false; st.showInv = false; }
   { const k = JSON.stringify([st.draft, st.stepIdx]); if (k !== st.draftSaved) { st.draftSaved = k; ls.draft = { key: mkey(g) + '|' + st.uid, d: st.draft, step: st.stepIdx }; save(); } }
   const mine = st.players[st.uid] || {}, sent = mine.order && mine.order.month === mkey(g) && mine.ready;
   const { g: pg, pl: pp } = preview();
   const port = E.P[pl.port], cap = E.S[pp.ship].cargo, used = E.cargoUsed(pp);
   head.innerHTML = `<div class="row"><div class="grow"><div class="small muted sc">${esc(monthName(g.month))}</div><h1>${esc(port.name)}</h1></div><div style="text-align:right"><div class="small muted sc">Cash</div><div style="font-family:'Pirata One',serif;font-size:30px">${fmt(pp.cash)}</div><div class="small muted">taels</div></div></div>
     <div class="row small" style="margin-top:6px"><span class="grow">${esc(E.S[pp.ship].name)} · hold ${used}/${cap}${pp.gold ? ` · <b style="color:var(--gold)">gold ${pp.gold} kg</b>` : ''}</span><span>${pp.guns} ${pp.guns === 1 ? 'gun' : 'guns'} · hull ${pp.hull}%</span></div><div class="bar" style="margin-top:4px"><i style="width:${Math.min(100, used / cap * 100)}%"></i></div>`;
-  const steps = [['krog', 'Tavern'], ['marknad', 'Market'], ['varv', pl.port === 'kanton' ? 'Shipyard & vault' : 'Shipyard'], ['avresa', 'Departure']];
+  const inJail = E.jailed(g, pl); if (inJail) st.draft.dest = 'stay';
+  const steps = inJail ? [['fange', 'Prison']] : [['krog', 'Tavern'], ['marknad', 'Market'], ['antik', 'Curios & auction'], ['varv', pl.port === 'kanton' ? 'Shipyard, bank & vault' : E.BANKS[pl.port] ? 'Shipyard & bank' : 'Shipyard'], ['avresa', 'Departure']];
   if (st.stepIdx >= steps.length) st.stepIdx = steps.length - 1;
   const stepId = steps[st.stepIdx][0];
   const dots = `<div class="steps">${steps.map(([k, n], i) => `<span data-jump="${i}" role="button" class="${i === st.stepIdx ? 'cur' : i < st.stepIdx ? 'done' : ''}">${i < st.stepIdx ? '✓ ' : ''}${n}</span>`).join('<i>›</i>')}<span class="logbtn-row">${iLead() ? '<button id="openLead" class="logbtn">⚑ Lead</button>' : ''}<button id="openInv" class="logbtn">Inventory</button><button id="openLog" class="logbtn">Logbook</button></span></div>`;
@@ -117,7 +132,9 @@ function renderPhone() {
   if (st.showLead) main = `<div class="row"><h2 class="grow">You lead the game</h2><button id="closeLead" style="min-height:36px">Close</button></div>` + leadHtml();
   else if (st.showInv) main = `<div class="row"><h2 class="grow">Inventory</h2><button id="closeInv" style="min-height:36px">Close</button></div>` + invHtml(g, pl, pp);
   else if (st.showLog) main = `<div class="row"><h2 class="grow">Logbook</h2><button id="closeLog" style="min-height:36px">Close</button></div>` + logHtml(pl);
+  else if (stepId === 'fange') main = voyageHtml(g, pl) + prisonHtml(g, pl, pp, sent);
   else if (stepId === 'krog') main = voyageHtml(g, pl) + tavernHtml(g, pl, pp, sent);
+  else if (stepId === 'antik') main = curiosHtml(g, pl, pp, sent);
   else if (stepId === 'marknad') {
     const step = Math.max(1, Math.round(cap / 20));
     const onNow = (g.events || []).filter(e => e.from <= g.month && g.month <= e.until);
@@ -144,6 +161,7 @@ function renderPhone() {
       <div class="row" style="margin-top:6px"><span class="grow">Buy guns (${fmt(gc)} each)<br><span class="small muted">each takes the space of ${E.CFG.gunSpace} chests</span></span><button data-gun="-1" ${sent || !st.draft.guns ? 'disabled' : ''}>−</button><b>${st.draft.guns}</b><button class="dark" data-gun="1" ${sent ? 'disabled' : ''}>Buy</button></div>
       ${kanton && next ? `<div class="row" style="margin-top:6px"><span class="grow">Trade up to ${esc(next.name)}<br><span class="small muted">${next.cargo} chests · ${fmt(next.price - Math.round(E.S[pl.ship].price * E.CFG.tradeIn))} taels with trade-in</span></span><button data-ship="${next.id}" class="${st.draft.ship ? 'on' : ''}" ${sent ? 'disabled' : ''}>${st.draft.ship ? 'Buying' : 'Buy'}</button></div>` : ''}
       ${kanton ? `<div class="row" style="margin-top:6px"><span class="grow">Li Yuen's protection for ${E.CFG.tributeMonths} months${pl.tributeUntil >= g.month ? `<br><span class="small muted">valid until ${esc(monthName(pl.tributeUntil))}</span>` : ''}</span><button data-tribute class="${st.draft.tribute ? 'on' : ''}" ${sent ? 'disabled' : ''}>${st.draft.tribute ? 'Paying' : fmt(E.CFG.tribute)}</button></div>` : ''}</div>`;
+    main += bankHtml(g, pl, pp, sent);
   } else {
     const dests = E.PORTS.filter(p => p.id !== pl.port && E.canReach(p.id, pp.ship));
     main = `<h2 id="destHead">Next port</h2><div class="dests">${dests.map(p => `<button data-dest="${p.id}" class="${st.draft.dest === p.id ? 'on' : ''}" ${sent ? 'disabled' : ''}>${esc(p.name)}<br><span class="small">${E.travelMonths(pl.port, p.id, pp.ship)} mo</span></button>`).join('')}<button data-dest="stay" class="${st.draft.dest === 'stay' ? 'on' : ''}" ${sent ? 'disabled' : ''}>Stay in port<br><span class="small">1 mo</span></button></div>
@@ -165,13 +183,13 @@ function renderPhone() {
   const waiting = st.game.players.filter(p => !p.dest && !(st.players[p.id] && st.players[p.id].order && st.players[p.id].order.month === mkey(g) && st.players[p.id].ready)).map(p => pname(p.id));
   const others = waiting.filter(n => n !== pname(st.uid));
   const last = st.stepIdx === steps.length - 1;
-  const changed = stepId === 'krog' ? (st.draft.tavern.length > 0 || Object.values(st.draft.talk || {}).some(t => t.beers)) : stepId === 'marknad' ? Object.keys(st.draft.trade).length > 0 : stepId === 'varv' ? (st.draft.repair || st.draft.guns || st.draft.ship || st.draft.gold || st.draft.tribute) : true;
+  const cuD = st.draft.cur, changed = stepId === 'antik' ? (cuD.buy.length || cuD.steal || cuD.sell.length || Object.keys(cuD.consign).length || cuD.withdraw.length || Object.keys(cuD.bids).length) : stepId === 'krog' ? (st.draft.tavern.length > 0 || cuD.appr.drinks > 0 || cuD.agent || cuD.recall || Object.values(st.draft.talk || {}).some(t => t.beers)) : stepId === 'marknad' ? Object.keys(st.draft.trade).length > 0 : stepId === 'varv' ? (st.draft.repair || st.draft.guns || st.draft.ship || st.draft.gold || st.draft.tribute) : true;
   foot.innerHTML = sent
     ? (waiting.length
       ? `<button class="main" id="unsend" style="background:var(--ink)">Change my mind</button><div class="small muted it" style="text-align:center">Waiting for ${esc(waiting.join(', '))}</div>`
       : `<button class="main" id="goSail" ${goSignal(g) ? 'disabled' : ''}>${goSignal(g) ? 'Hoisting the sails…' : 'To new adventures!'}</button><div class="row"><button id="unsend" class="grow" style="min-height:38px;font-size:15px">Change my mind</button></div><div class="small muted it" style="text-align:center">Every lantern is green. Anyone can give the signal.</div>`)
     : `<div class="row">${st.stepIdx > 0 ? '<button id="prev" style="min-height:54px;white-space:nowrap;font-size:15px">‹ Back</button>' : ''}${last
-        ? `<button class="main grow" id="send" ${st.draft.dest ? '' : 'disabled'}>${!st.draft.dest ? 'Choose a port above' : st.draft.dest === 'stay' ? 'Stay one month' : 'Sail for ' + esc(E.P[st.draft.dest].name)}</button>`
+        ? `<button class="main grow" id="send" ${st.draft.dest ? '' : 'disabled'}>${!st.draft.dest ? 'Choose a port above' : inJail ? 'Wait out the month' : st.draft.dest === 'stay' ? 'Stay one month' : 'Sail for ' + esc(E.P[st.draft.dest].name)}</button>`
         : `<button class="main grow" id="next" style="${changed ? '' : 'background:var(--ink)'}">${changed ? 'Continue' : 'Skip'} › ${steps[st.stepIdx + 1][1]}</button>`}</div><div class="small muted it" style="text-align:center">${others.length ? esc(others.join(', ')) + (others.length > 1 ? ' are also trading.' : ' is also trading.') : 'You are the last one in port.'}</div>`;
   const go = d => { st.stepIdx += d; st.showLog = false; st.showInv = false; render(); window.scrollTo(0, 0); const sn = steps[st.stepIdx]; writeMine({ step: sn[1], stepMonth: mkey(g) }); };
   if ($('next')) $('next').onclick = () => go(1);
@@ -180,6 +198,190 @@ function renderPhone() {
   if ($('send')) $('send').onclick = () => { if (!st.draft.dest) return; ls.stance = st.draft.stance; save(); writeMine({ ready: true, step: 'ready', stepMonth: mkey(g), order: { month: mkey(g), ...clone(st.draft) } }); };
   if ($('goSail')) $('goSail').onclick = () => { st.goLocal = mkey(g); writeMine({ go: mkey(g) }); render(); hostStep(false); };
   if ($('unsend')) $('unsend').onclick = () => writeMine({ ready: false, go: null, step: steps[st.stepIdx][1], stepMonth: mkey(g) });
+}
+
+// ---------- valuables: appraisers, back rooms, auction houses, banks, prison ----------
+const ICAT = id => E.CAT[id.k || id];
+const iname = it => ICAT(it).name;
+const lname = it => iname(it).toLowerCase();
+const sizeTag = it => ICAT(it).size === 'cargo' ? `<span class="tag">in the hold · ${E.ITEM_SPACE} chests</span>` : `<span class="tag">carried on you</span>`;
+const APPR_REL = [0, .6, .75, .9, .7, .45]; // how sharp the appraiser's eye is after n cups
+const APPR_MAX_ASK = 3;
+// one appraiser in every tavern, each with a way of talking
+const APPRAISERS = {
+  kanton: { n: 'Master Pan', d: 'appraiser to three hong merchants', p: 'he', hat: 'skullcap', skin: '#ddb088', coat: '#3f5f8f', beard: 'long', style: 'pedant' },
+  macao: { n: 'Padre Eusébio', d: 'a Jesuit who collects for Lisbon', p: 'he', hat: 'veil', skin: '#e9c3a4', coat: '#1f1a14', style: 'poet' },
+  amoy: { n: 'Auntie Koh', d: 'pawnbroker and hoarder of curios', p: 'she', hat: 'bun', skin: '#dcae85', coat: '#6b3f7a', style: 'haggler' },
+  ningbo: { n: 'Scholar Yu', d: 'failed the imperial exams three times', p: 'he', hat: 'topknot', skin: '#e6c094', coat: '#4d6b2f', beard: 'long', style: 'nervous' },
+  nagasaki: { n: 'Doctor Siebold', d: 'a Dutch surgeon with a cabinet of wonders', p: 'he', hat: 'wig', skin: '#efc9ad', coat: '#1f1a14', style: 'pedant' },
+  manila: { n: 'Don Rafael', d: 'who says he has been to the court of Madrid', p: 'he', hat: 'tricorn', skin: '#d6a57a', coat: '#9b2d20', beard: 'moustache', style: 'braggart' },
+  malacka: { n: 'Nyonya Lim', d: 'who has bought from every ship for forty years', p: 'she', hat: 'bun', skin: '#d9a679', coat: '#c08a2a', style: 'haggler' },
+  batavia: { n: 'Mijnheer Coen', d: 'appraiser to the Bank van Leening', p: 'he', hat: 'wig', skin: '#f1c7a8', coat: '#3f5f8f', style: 'pedant' },
+  banda: { n: 'One-eyed Sem', d: 'a former smuggler with a jeweller\'s loupe', p: 'he', hat: 'tricorn', skin: '#d79d78', coat: '#6b5536', beard: 'full', patch: true, style: 'braggart' },
+  colombo: { n: 'Mudaliyar Perera', d: 'gem dealer to the Dutch governor', p: 'he', hat: 'turban', skin: '#9c6b43', coat: '#e8d6a8', beard: 'moustache', style: 'poet' },
+  calicut: { n: 'Lakshmi Amma', d: 'who keeps a temple\'s treasure lists', p: 'she', hat: 'scarf', skin: '#9a6840', coat: '#9b2d20', style: 'nervous' },
+  calcutta: { n: 'Mr. Hastings-Bloom', d: 'a Company man with expensive tastes', p: 'he', hat: 'wig', skin: '#efc9ad', coat: '#9b2d20', style: 'braggart' },
+  jingdezhen: { n: 'Kiln Master Tang', d: 'whose family has fired porcelain for six generations', p: 'he', hat: 'conical', skin: '#d9a679', coat: '#3f5f8f', beard: 'long', style: 'pedant' }
+};
+const LOOK = { // what they look at, by kind of piece
+  porcelain: ['the foot ring', 'the reign mark under the glaze', 'how the blue has bled into the glaze', 'the ring when I tap it'],
+  jade: ['how the light goes through it', 'the cold of it on my cheek', 'the polish in the hollows', 'the colour of the skin'],
+  painting: ['the collectors\' seals', 'the silk and its cracks', 'the brushwork in the pines', 'the colophon'],
+  lacquer: ['the layers at the worn corners', 'the gold dust in the black', 'the inside of the drawers', 'the smell of it'],
+  bronze: ['the green crust', 'the inscription inside', 'the weight of it', 'the casting seams'],
+  ivory: ['the grain', 'the yellowing in the deep cuts', 'the tool marks', 'the weight in my hand'],
+  blade: ['the temper line', 'the signature on the tang', 'the fittings', 'the rust under the grip'],
+  silver: ['the marks', 'the wear on the edges', 'the weight on my scales', 'the ring of it'],
+  textile: ['the dyes', 'the weave against the light', 'the borders', 'the moth holes, or the lack of them'],
+  gem: ['the colour against a candle', 'the inclusions through my loupe', 'how it takes a scratch', 'the cut'],
+  glass: ['the painting inside', 'the stopper', 'the bubbles', 'the wear on the base'],
+  armour: ['the lacing', 'the lacquer on the plates', 'the crest', 'the maker\'s mark'],
+  clock: ['the movement', 'the maker\'s plate', 'the enamel', 'whether it still sings'],
+  curio: ['the condition', 'the provenance', 'the workmanship', 'the wear'], book: ['the paper', 'the gilding', 'the binding', 'the hand of the scribe']
+};
+const VOICE = {
+  pedant: { open: ['"Bring it into the light. No, more light."', '"Every piece tells the truth to someone who can read it."'],
+    yes: ['"Genuine. I would put my name to it. Between {lo} and {hi} taels."', '"No doubt at all: the real thing. {lo} to {hi} taels, and not a copper more."'],
+    maybe: ['"Probably genuine. Probably. Say {lo} to {hi} taels, but do not quote me."'],
+    fake: { copy: '"A copy. A competent one, but a copy. Perhaps {lo} to {hi} taels as a curiosity."', seal: '"An old piece, yes, but that mark was added later. Worth {lo} to {hi} taels, not what they claim."', repaired: '"Broken once and cleverly mended. {lo} to {hi} taels."' } },
+  poet: { open: ['"Ah. Let me sit with it a moment, as one sits with an old friend."', '"Beauty does not lie. People do."'],
+    yes: ['"It sings. A true voice from the past. Worth {lo} to {hi} taels, though such things are beyond price."'],
+    maybe: ['"It hums, but I cannot tell if the tune is old. {lo} to {hi} taels, if the heart is willing."'],
+    fake: { copy: '"A pretty mask with no face behind it. {lo} to {hi} taels, for the mask."', seal: '"An old soul wearing someone else\'s name. {lo} to {hi} taels."', repaired: '"It has been wounded and healed. {lo} to {hi} taels, for the scar."' } },
+  haggler: { open: ['"Show me. Hm. Hmm. Who sold you this?"', '"I see a hundred of these. Most are rubbish. Let me look."'],
+    yes: ['"All right, all right, it\'s real. {lo} to {hi} taels. I might even buy it myself, at the low end."'],
+    maybe: ['"Real, I think. Don\'t pay more than {lo}. Sell for {hi} if some fool will pay it."'],
+    fake: { copy: '"Rubbish! A copy from a workshop in Foshan. {lo} to {hi} taels, and only to a blind man."', seal: '"Old, yes. But the mark is a lie. {lo} to {hi} taels."', repaired: '"Glued! Look at that, glued. {lo} to {hi} taels."' } },
+  nervous: { open: ['"Oh. Oh dear. Let me just… may I hold it? Carefully, carefully."', '"I-I\'m not always right, you understand."'],
+    yes: ['"I think… yes. Yes, I\'m almost sure it\'s genuine. {lo} to {hi} taels? Please don\'t hold me to it."'],
+    maybe: ['"It might be real. It might. {lo} to {hi} taels? I\'m so sorry, I can\'t be sure."'],
+    fake: { copy: '"I\'m afraid… I\'m afraid it\'s a copy. {lo} to {hi} taels. I\'m sorry."', seal: '"The piece is old, but the mark… the mark is wrong. {lo} to {hi} taels."', repaired: '"Someone has mended it. Very well, but mended. {lo} to {hi} taels."' } },
+  braggart: { open: ['"I have handled the Emperor\'s own treasures, you know. Give it here."', '"Ha! You came to the right man."'],
+    yes: ['"Genuine! I knew it the moment you walked in. {lo} to {hi} taels, and I am never wrong."'],
+    maybe: ['"Genuine, of course. Well, most likely. {lo} to {hi} taels, roughly."'],
+    fake: { copy: '"A fake! Ha! They can\'t fool me. {lo} to {hi} taels as a doorstop."', seal: '"Old, but the mark is forged. I have seen the real one. {lo} to {hi} taels."', repaired: '"Mended, and badly. {lo} to {hi} taels."' } }
+};
+const DRUNK = ['', '', '', '', ' He waves the cup about rather a lot.', ' He hiccups and nearly drops it.'];
+function appraiserOf(port) { return { ...(APPRAISERS[port] || APPRAISERS.kanton) }; }
+function verdictText(port, it, j, cups) {
+  const a = appraiserOf(port), v = VOICE[a.style], r = E.rng(E.hash(`${it.id}|${port}|${cups}`));
+  const look = r.pick(LOOK[ICAT(it).cat] || LOOK.curio), body = !j.genuine ? v.fake[j.kind] : j.rel >= .8 ? r.pick(v.yes) : r.pick(v.maybe);
+  const drunk = cups >= 4 ? (a.p === 'she' ? DRUNK[cups].replace(/He/g, 'She') : DRUNK[cups]) : '';
+  return `He studies ${look}.${drunk}`.replace(/^He/, a.p === 'she' ? 'She' : 'He') + ' ' + body.replace('{lo}', fmt(j.lo)).replace('{hi}', fmt(j.hi));
+}
+// what can be shown to the appraiser here: your own pieces, the back room, and the auction lots
+function viewable(g, pl) { const here = pl.port; return [...(pl.items || []).filter(i => !i.pawn && (!i.at || i.at === here)).map(i => ({ it: i, where: 'yours' })), ...E.backroomFor(g, here).map(i => ({ it: i, where: 'back room' })), ...E.lotsFor(g, here).filter(l => l.owner !== st.uid).map(i => ({ it: i, where: 'auction' }))]; }
+function appraiserHtml(g, pl, pp, sent) {
+  const a = appraiserOf(pl.port), cu = st.draft.cur, ap = cu.appr, agent = (pl.agents || {})[pl.port], [He, his, him] = PRON[a.p];
+  const cups = ap.drinks, asked = ap.asked || [], list = viewable(g, pl);
+  const opener = speak(`${VOICE[a.style].open[E.hash(pl.port + g.month) % VOICE[a.style].open.length]}`);
+  let inner = `<div class="say">${opener.html}</div>`;
+  inner += asked.map(q => { const v = list.find(x => x.it.id === q.id); if (!v) return ''; const sp = speak(verdictText(pl.port, v.it, E.judge(v.it, 'appr' + pl.port, APPR_REL[q.n]), q.n));
+    return `<div class="small muted sc" style="margin-top:6px">${esc(iname(v.it))} · ${esc(v.where)}</div><div class="say">${sp.html}</div>`; }).join('');
+  const canAsk = cups > 0 && asked.length < APPR_MAX_ASK, left = list.filter(x => !asked.some(q => q.id === x.it.id));
+  inner += `<div class="small muted it">${cups ? `${cups} ${cups === 1 ? sc0(pl).drink : sc0(pl).drink.replace(/^(\w+)/, '$1s')} so far.${cups >= 4 ? ` ${He} is getting generous with ${his} opinions.` : cups === 3 ? ` ${He} is at ${his} sharpest.` : ''}` : `Buy ${him} a ${esc(sc0(pl).drink)} and ${a.p === 'she' ? 'she' : 'he'} will look at up to ${APPR_MAX_ASK} pieces. A cup or three sharpens the eye; more blurs it.`}</div>
+    <div class="choices">${cups < MAX_DRINKS ? `<button class="dark" data-appr="drink" ${sent || pp.cash < DRINK_PRICE ? 'disabled' : ''}>${cups ? 'Another' : 'Buy a'} ${esc(sc0(pl).drink)} <span class="small">(${DRINK_PRICE} taels)</span></button>` : ''}
+    ${canAsk ? left.map(x => `<button data-appr="ask" data-id="${x.it.id}" ${sent ? 'disabled' : ''}>Show ${him}: ${esc(lname(x.it))} <span class="small">(${esc(x.where)})</span></button>`).join('') : ''}</div>`;
+  inner += `<div class="card" style="margin-top:8px;background:#fff8e6"><b>Your agent here</b><div class="small">${agent ? `${esc(a.n)} holds <b>${fmt(agent.budget)}</b> taels of yours and bids on the auctions here every month, even when you are far away. ${Math.round(E.AGENT_CUT * 100)}% commission on what ${a.p === 'she' ? 'she' : 'he'} buys.` : `Hire ${esc(a.n)} to bid for you at this auction house while you are away: ${E.AGENT_FEE} taels once, plus a budget you leave with ${him}, and ${Math.round(E.AGENT_CUT * 100)}% of what ${a.p === 'she' ? 'she' : 'he'} buys.`}</div>
+    ${cu.agent ? `<div class="small" style="color:var(--green)">+${fmt(cu.agent)} taels to the budget when you sail.</div>` : ''}${cu.recall ? `<div class="small" style="color:var(--red)">You take back the budget and end the arrangement.</div>` : ''}
+    <div class="choices" style="flex-direction:row;flex-wrap:wrap">${[500, 2000, 5000].map(v => `<button data-agent="${v}" ${sent || cu.recall ? 'disabled' : ''} style="flex:1">+${fmt(v)}</button>`).join('')}${cu.agent ? `<button data-agent="0" ${sent ? 'disabled' : ''}>Undo</button>` : ''}${agent ? `<button data-recall class="${cu.recall ? 'on' : ''}" ${sent ? 'disabled' : ''}>Take the money back</button>` : ''}</div></div>`;
+  return `<div class="card folk${opener.cls}" style="border-color:var(--gold)"><div class="row">${portrait(a)}<div class="grow"><div class="nm">${esc(a.n)}</div><div class="small muted">the appraiser, ${esc(a.d)}</div></div></div>${inner}</div>`;
+}
+const sc0 = pl => ({ drink: drinkOf(pl.port) });
+function knownHtml(it) { // what you have been told about this piece
+  const k = it.known; const asked = (st.draft.cur.appr.asked || []).find(q => q.id === it.id);
+  const j = asked ? E.judge(it, 'appr' + me(st.game).port, APPR_REL[asked.n]) : k;
+  if (!j) return '<span class="small muted">not appraised</span>';
+  return `<span class="small" style="color:${j.genuine ? 'var(--green)' : 'var(--red)'}">${j.genuine ? 'genuine' : j.kind === 'seal' ? 'false mark' : j.kind === 'repaired' ? 'repaired' : 'a copy'}, ${fmt(j.lo)}–${fmt(j.hi)} taels${k && !asked ? ` (${esc(k.by)})` : ''}</span>`;
+}
+function curiosHtml(g, pl, pp, sent) {
+  const cu = st.draft.cur, here = pl.port, mine = (pl.items || []);
+  const withMe = mine.filter(i => !i.pawn && (!i.at || (i.at === here && !i.consign)));
+  const onAuction = mine.filter(i => i.at === here && i.consign && !i.pawn), away = mine.filter(i => i.at && i.at !== here);
+  const resPcts = [.6, .8, 1, 1.3];
+  let h = `<div class="it muted small">Dealers buy at once. The auction house sells to the best bid when the month ends, also while you are away. ${E.lender(here).bank ? 'The bank' : 'The money house'} at the shipyard appraises and lends on valuables.</div>`;
+  h += `<section><h2>Your valuables</h2>${withMe.length || onAuction.length ? '' : '<div class="small muted it">You own nothing of value yet. Look in the back room, or bid below.</div>'}`;
+  h += withMe.map(it => { const hot = it.hot > g.month && it.hotAt === here, sell = cu.sell.includes(it.id), res = cu.consign[it.id];
+    return `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}${it.cracked ? ' <span class="small" style="color:var(--red)">(damaged)</span>' : ''}</b><span class="small muted">said to be worth ${fmt(it.claim)}</span></div>
+      <div class="row small"><span class="grow">${sizeTag(it)} ${it.paid != null ? `paid ${fmt(it.paid)}` : ''}${it.at ? ' · your agent kept it for you' : ''}</span>${knownHtml(it)}</div>
+      ${hot ? '<div class="small" style="color:var(--red)">Stolen here: too hot to sell in this port for now.</div>' : ''}
+      <div class="choices" style="flex-direction:row;flex-wrap:wrap"><button data-isell="${it.id}" class="${sell ? 'on' : ''}" ${sent || res || hot ? 'disabled' : ''} style="flex:1">Sell to a dealer · ${fmt(E.merchantOffer(g, here, it))}</button>
+        <button data-icons="${it.id}" class="${res ? 'on' : ''}" ${sent || sell || hot ? 'disabled' : ''} style="flex:1">${res ? `Auction, reserve ${fmt(res)}` : 'Put up for auction'}</button></div></div>`; }).join('');
+  h += onAuction.map(it => `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}</b><span class="small">on auction here, reserve ${fmt(it.consign)}</span></div><div class="choices"><button data-iwd="${it.id}" class="${cu.withdraw.includes(it.id) ? 'on' : ''}" ${sent ? 'disabled' : ''}>${cu.withdraw.includes(it.id) ? 'Taking it back' : 'Take it back'}</button></div></div>`).join('');
+  if (away.length) h += `<div class="small muted">${away.map(it => `${esc(iname(it))}: ${it.pawn ? `pawned in ${esc(E.P[it.at].name)}` : it.consign ? `on auction in ${esc(E.P[it.at].name)}` : `held by your agent in ${esc(E.P[it.at].name)}`}`).join(' · ')}</div>`;
+  const coming = (pp.items || []).filter(i => !mine.some(m => m.id === i.id));
+  if (coming.length) h += `<div class="small" style="color:var(--green)">${coming.map(i => `${esc(iname(i))} comes aboard when you sail`).join(' · ')}</div>`;
+  h += `</section>`;
+  // back room
+  const back = E.backroomFor(g, here), eye = pl.eye || 0;
+  h += `<section><h2>The back room <span class="small muted it">no questions asked</span></h2>${back.length ? '' : '<div class="small muted it">Nothing left this month.</div>'}` + back.map(it => {
+    const buying = cu.buy.includes(it.id), st8 = cu.steal && cu.steal.id === it.id ? cu.steal.thief : null;
+    const hint = eye ? (E.roll(it.id, st.uid, 'eye') < .55 + eye * .12 ? !!it.fake : !it.fake) : null;
+    return `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}</b><span class="small muted">said to be worth ${fmt(it.claim)}</span></div><div class="row small"><span class="grow">${sizeTag(it)}</span>${knownHtml(it)}</div>
+      ${hint != null ? `<div class="small it" style="color:${hint ? 'var(--red)' : 'var(--green)'}">Your eye from prison: ${hint ? 'something about it feels wrong.' : 'it looks right to you.'}</div>` : ''}
+      <div class="choices"><button class="dark ${buying ? 'on' : ''}" data-ibuy="${it.id}" ${sent || st8 ? 'disabled' : ''}>${buying ? 'Buying' : 'Buy'} for ${fmt(it.ask)} taels</button>
+      <div class="small muted" style="margin-top:4px">Or have it stolen. If the thief is caught, you pay a fine and go to prison (up to 6 months).</div>
+      <div class="seg" style="grid-template-columns:1fr 1fr 1fr">${Object.entries(E.THIEVES).map(([k, t]) => { let c = t.cost(it); if (pl.thiefDeal && k !== 'boy') c = Math.round(c / 2);
+        return `<button data-isteal="${it.id}" data-thief="${k}" class="${st8 === k ? 'on' : ''}" ${sent || buying || (cu.steal && cu.steal.id !== it.id) ? 'disabled' : ''} style="font-size:13px">${esc(t.name.replace(/^an? /, ''))}<br>${fmt(c)} · ${Math.round(t.p * 100)}%</button>`; }).join('')}</div></div></div>`; }).join('') + `</section>`;
+  // auction lots
+  const lots = E.lotsFor(g, here).filter(l => l.owner !== st.uid);
+  h += `<section><h2>The auction house <span class="small muted it">sealed bids, the hammer falls at month's end</span></h2>` + lots.map(it => { const b = cu.bids[it.id], step = Math.max(50, Math.round(it.claim * .05 / 50) * 50);
+    return `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}</b><span class="small muted">said to be worth ${fmt(it.claim)}</span></div><div class="row small"><span class="grow">${sizeTag(it)} · ${it.owner ? 'consigned by a merchant' : 'from an estate'} · reserve ${fmt(it.reserve)}</span>${knownHtml(it)}</div>
+      <div class="row" style="margin-top:6px"><button data-ibid="${it.id}" data-step="${-step}" ${sent || !b ? 'disabled' : ''}>−</button><div class="grow" style="text-align:center">${b ? `Your highest bid: <b>${fmt(b)}</b>` : '<span class="muted">No bid</span>'}</div><button class="dark" data-ibid="${it.id}" data-step="${step}" ${sent ? 'disabled' : ''}>${b ? '+' : 'Bid'}</button></div></div>`; }).join('') +
+    `<div class="small muted it">You pay only just above the next best bid, never more than your highest. Other buyers are shown on the TV only by an animal seal; an agent's purchase stays anonymous.</div></section>`;
+  return h;
+}
+function bankHtml(g, pl, pp, sent) {
+  const L = E.lender(pl.port), cu = st.draft.cur, here = pl.port, mine = pl.items || [];
+  const mineHere = mine.filter(i => !i.pawn && (!i.at || (i.at === here && !i.consign))), pawned = mine.filter(i => i.pawn && i.at === here);
+  if (!mineHere.length && !pawned.length) return `<div class="card"><h2>${esc(L.name)}</h2><div class="small muted it">${L.bank ? 'Appraises valuables with the best eyes in the East and lends 30% of their value at 5% a year. Never on fakes.' : `Appraises valuables (not always correctly) and lends 20% of their value at 15% a year.`} Bring something of value.</div></div>`;
+  return `<div class="card"><h2>${esc(L.name)}</h2><div class="small muted it">${L.bank ? 'The best appraisers in the East. Lends 30% of the value at 5% a year, never on fakes.' : 'Lends 20% of the value at 15% a year. Their appraisers are good, not perfect.'} Appraisal ${E.APPRAISE_FEE} taels. Unredeemed pledges are sold after two years.</div>
+    ${mineHere.map(it => { const ap = cu.bank.appraise.includes(it.id), pw = cu.bank.pawn.includes(it.id), offer = E.pawnOffer(g, here, it);
+      return `<div class="row" style="margin-top:8px;align-items:flex-start"><span class="grow">${esc(iname(it))}<br>${knownHtml(it)}</span><span style="display:flex;flex-direction:column;gap:4px"><button data-bapp="${it.id}" class="${ap ? 'on' : ''}" ${sent || (it.known && it.known.m === g.month) ? 'disabled' : ''} style="min-height:36px;font-size:14px">Appraise · ${E.APPRAISE_FEE}</button>
+        <button data-bpawn="${it.id}" class="${pw ? 'on' : ''}" ${sent || !offer || cu.sell.includes(it.id) || cu.consign[it.id] ? 'disabled' : ''} style="min-height:36px;font-size:14px">${offer ? `Pawn · ${fmt(offer)}` : 'They won\'t lend on it'}</button></span></div>`; }).join('')}
+    ${pawned.map(it => `<div class="row" style="margin-top:8px"><span class="grow">${esc(iname(it))} <span class="small muted">pawned for ${fmt(it.pawn.loan)}</span></span><button data-bred="${it.id}" class="${cu.bank.redeem.includes(it.id) ? 'on' : ''}" ${sent ? 'disabled' : ''} style="min-height:36px;font-size:14px">Redeem · ${fmt(E.redeemCost(g, it))}</button></div>`).join('')}</div>`;
+}
+// prison: cellmates who know things or can do things for you
+const PRISONERS = [
+  { id: 'forger', n: 'Fan the Forger', d: 'who painted Song scrolls until a magistrate bought one', p: 'he', hat: 'topknot', skin: '#e2b98f', coat: '#6b5536', beard: 'long', cost: 20, offer: 'I could teach you how my kind of work is done. Then you will see it everywhere.', got: 'You learn to spot a fake (your eye improves in the back rooms).' },
+  { id: 'thief', n: 'Quick Lin', d: 'a cat burglar, caught on a roof in the rain', p: 'she', hat: 'scarf', skin: '#dcae85', coat: '#1f1a14', cost: 20, offer: 'When we are out, I know people. Professionals. They will do your next job at half price.', got: 'Your next professional or master thief costs half.' },
+  { id: 'informant', n: 'Whispering Ma', d: 'who sold secrets to both sides', p: 'he', hat: 'skullcap', skin: '#d9ab80', coat: '#4d6b2f', beard: 'moustache', cost: 30, offer: 'I still hear things in here. Prices. Who is buying.', got: null },
+  { id: 'pirate', n: 'Captain Red Sash', d: 'a pirate awaiting the magistrate', p: 'he', hat: 'scarf', skin: '#cf9d70', coat: '#9b2d20', beard: 'full', patch: true, cost: 20, offer: 'I know where my brothers hunt. Share your rice and I will tell you.', got: null }
+];
+function prisonScene(g, pl) { const r = E.rng(E.hash(`${g.seed}|${g.month}|${pl.id}|prison`)); return [...PRISONERS].sort(() => r.next() - .5).slice(0, 2); }
+function prisonSay(g, pl, c) {
+  if (c.id === 'informant') { const r = E.rng(E.hash(`${g.seed}|${g.month}|${pl.id}|inf`)), port = r.pick(E.PORTS.filter(p => p.id !== pl.port)), gd = r.pick(E.GOODS); return `${gd.name} fetches ${fmt(g.prices[port.id][gd.id])} taels in ${port.name}. That one is true, I swear on my mother.`; }
+  if (c.id === 'pirate') { const seas = Object.entries(E.CFG.pirates).filter(([k]) => k !== 'flod').sort((a, b) => b[1] - a[1]).map(([k]) => SEAS[k]); return `Stay out of ${seas[0]} and ${seas[1]}. That is where we take our pick.`; }
+  return c.got;
+}
+function prisonHtml(g, pl, pp, sent) {
+  const pr = st.draft.cur.prison, left = pl.jail - g.month - 1, bc = E.bribeCost(g, pl);
+  return `<div class="card" style="background:#2b2218;color:#f3e7c6"><h2 style="font-family:'Pirata One',serif;font-size:30px;margin:0">The magistrate's prison</h2><div class="it small">${left > 0 ? `${left} more ${left === 1 ? 'month' : 'months'} after this one.` : 'You walk out when this month ends.'} Your ship waits in the harbour, your agents keep bidding, and your cellmates keep talking.</div></div>
+    ${prisonScene(g, pl).map(c => { const t = pr.talk[c.id], sp = speak(t ? `"${prisonSay(g, pl, c)}"` : `"${c.offer}"`);
+      return `<div class="card folk${sp.cls}"><div class="row">${portrait(c)}<div class="grow"><div class="nm">${esc(c.n)}</div><div class="small muted">${esc(c.d)}</div></div></div><div class="say">${sp.html}</div>
+        ${t ? '' : `<div class="choices"><button class="dark" data-ptalk="${c.id}" ${sent || pp.cash < c.cost ? 'disabled' : ''}>Share your rations and a bribe for the guard (${c.cost} taels)</button></div>`}</div>`; }).join('')}
+    <div class="card"><h2>Getting out sooner</h2>
+      <div class="choices"><button data-pbribe class="${pr.bribe ? 'on' : ''}" ${sent || pr.escape || (pp.cash < bc && !pr.bribe) || left <= 0 ? 'disabled' : ''}>Bribe the warden: out when this month ends (${fmt(bc)} taels)</button>
+      <button data-pescape class="${pr.escape ? 'on' : ''}" ${sent || pr.bribe || left <= 0 ? 'disabled' : ''}>Try the wall at night: 40%, else two more months</button></div></div>`;
+}
+function applyCurios(game, pid, o, base) { // the valuables part of a port visit, in order: sell, consign, bank, buy, bid, steal
+  const cu = o.cur; if (!cu) return; const pv = !!game._preview, pl = game.players.find(p => p.id === pid);
+  for (const id of cu.withdraw || []) E.withdraw(game, pid, id);
+  for (const id of cu.sell || []) E.sellItem(game, pid, id);
+  for (const [id, res] of Object.entries(cu.consign || {})) E.consign(game, pid, id, res);
+  for (const id of (cu.bank && cu.bank.redeem) || []) E.redeem(game, pid, id);
+  for (const id of (cu.bank && cu.bank.appraise) || []) E.bankAppraise(game, pid, id);
+  for (const id of (cu.bank && cu.bank.pawn) || []) E.pawn(game, pid, id);
+  for (const id of cu.buy || []) { const ok = E.buyItem(game, pid, id); if (!ok && !pv && !(pl.items || []).some(i => i.id === id)) E.payTavern(game, pid, 0, null, { text: 'Someone else bought a piece from the back room before you.', kind: 'curio' }); }
+  for (const [id, max] of Object.entries(cu.bids || {})) E.bid(game, pid, id, max);
+  if (cu.steal) E.stealItem(game, pid, cu.steal.id, cu.steal.thief, pv);
+}
+function applyPrison(game, pid, o, base) {
+  const pr = o.cur && o.cur.prison; if (!pr) return; const pl = game.players.find(p => p.id === pid);
+  for (const c of prisonScene(base || game, pl)) if (pr.talk[c.id] && pl.cash >= c.cost) { pl.cash -= c.cost;
+    if (c.id === 'forger') pl.eye = Math.min(3, (pl.eye || 0) + 1); if (c.id === 'thief') pl.thiefDeal = true;
+    if (c.id === 'informant' || c.id === 'pirate') E.payTavern(game, pid, 0, null, { text: `${c.n}: "${prisonSay(base || game, pl, c)}"`, kind: 'hearsay' }); }
+  if (pr.bribe) E.bribeOut(game, pid); else if (pr.escape) E.escape(game, pid, !!game._preview);
 }
 
 // ---------- the tavern ----------
@@ -348,7 +550,7 @@ function tavernHtml(g, pl, pp, sent) {
   const dealHtml = sc.deal ? `<div class="card folk${dealSp.cls}" style="border-color:var(--red)"><div class="row">${portrait(keeperC, 48)}<div class="grow"><div class="nm">${esc(sc.keeper)}</div><div class="small muted">the innkeeper, quietly</div></div></div>
       <div class="say">${dealSp.html}</div>${st.draft.tavern.includes('deal') ? `<div class="answer">${esc(sc.deal.answer)}</div>` : `<div class="choices"><button class="dark" data-buyinfo="deal" ${sent || pp.cash < sc.deal.price ? 'disabled' : ''}>Pay for the introduction <span class="small">(${sc.deal.price} taels)</span></button></div>`}</div>` : '';
   return `<div class="tavhead">${signboard(sc.sign, sc.name)}<div><h2 style="font-family:'Pirata One',serif;font-size:30px;line-height:1">${esc(sc.name)}</h2><div class="it muted small">${esc(sc.greet)}</div></div></div>
-    ${folkHtml}${dealHtml}
+    ${folkHtml}${appraiserHtml(g, pl, pp, sent)}${dealHtml}
     ${cards.length || notes.length ? `<section><h2>Your notes <span class="small muted it">only you see these</span></h2>
       ${cards.map(c => `<div class="note" style="border-left:4px solid var(--red)"><b>Insider deal:</b> ${esc(E.G[c.good].name.toLowerCase())} at half price in ${esc(E.P[c.port].name)}.</div>`).join('')}
       ${notes.map(n => `<div class="logl"><span>${esc(n.text)}</span><span class="small muted" style="white-space:nowrap">${esc(E.P[n.port] ? E.P[n.port].name : '')} · ${esc(monthName(n.m).split(' ')[0].slice(0, 3))}</span></div>`).join('')}</section>` : ''}`;
@@ -483,6 +685,22 @@ $('ph-body').addEventListener('click', e => {
   else if (b.dataset.talk) { d.talk = d.talk || {}; const t = d.talk[b.dataset.talk] = d.talk[b.dataset.talk] || {};
     if (b.dataset.leave) t.left = true; else if (b.dataset.topic) { t.topic = b.dataset.topic; t.beers = 1; } else if (b.dataset.more) t.beers = Math.min(MAX_DRINKS, (t.beers || 0) + 1); else if (b.dataset.done) t.done = true; }
   else if (b.dataset.buyinfo) { if (!d.tavern.includes(b.dataset.buyinfo)) d.tavern.push(b.dataset.buyinfo); }
+  else if (b.dataset.appr) { const ap = d.cur.appr; if (b.dataset.appr === 'drink') ap.drinks = Math.min(MAX_DRINKS, ap.drinks + 1); else if (ap.drinks && ap.asked.length < APPR_MAX_ASK && !ap.asked.some(q => q.id === b.dataset.id)) ap.asked.push({ id: b.dataset.id, n: ap.drinks }); }
+  else if (b.dataset.agent) { const add = +b.dataset.agent; if (!add) d.cur.agent = 0; else { const before = preview().pl.cash; d.cur.agent += add; if (preview().pl.cash === before) { d.cur.agent -= add; toast('Not enough cash.'); } } }
+  else if ('recall' in b.dataset) { d.cur.recall = !d.cur.recall; if (d.cur.recall) d.cur.agent = 0; }
+  else if (b.dataset.isell) { const id = b.dataset.isell, l = d.cur.sell; d.cur.sell = l.includes(id) ? l.filter(x => x !== id) : [...l, id]; }
+  else if (b.dataset.icons) { const id = b.dataset.icons, it = (base.items || []).find(i => i.id === id), steps = [.6, .8, 1, 1.3].map(f => Math.max(50, Math.round(it.claim * f / 50) * 50)), cur = d.cur.consign[id], i = steps.indexOf(cur);
+    if (i === steps.length - 1) delete d.cur.consign[id]; else d.cur.consign[id] = steps[i + 1]; }
+  else if (b.dataset.iwd) { const id = b.dataset.iwd, l = d.cur.withdraw; d.cur.withdraw = l.includes(id) ? l.filter(x => x !== id) : [...l, id]; }
+  else if (b.dataset.ibuy) { const id = b.dataset.ibuy, l = d.cur.buy; if (l.includes(id)) d.cur.buy = l.filter(x => x !== id); else { d.cur.buy = [...l, id]; const p = preview().pl; if (!(p.items || []).some(i => i.id === id)) { d.cur.buy = l; toast(E.cargoFree(p) < E.ITEM_SPACE ? 'No room in the hold.' : 'Not enough cash.'); } } }
+  else if (b.dataset.isteal) { const k = { id: b.dataset.isteal, thief: b.dataset.thief }; if (d.cur.steal && d.cur.steal.id === k.id && d.cur.steal.thief === k.thief) d.cur.steal = null; else { d.cur.steal = null; const before = preview().pl.cash; d.cur.steal = k; if (preview().pl.cash === before) { d.cur.steal = null; toast('Not enough cash for that thief.'); } } }
+  else if (b.dataset.ibid) { const id = b.dataset.ibid, lot = E.lotsFor(st.game, base.port).find(l => l.id === id), stp = +b.dataset.step; let v = (d.cur.bids[id] || 0) ? d.cur.bids[id] + stp : lot.reserve; if (v < lot.reserve) delete d.cur.bids[id]; else d.cur.bids[id] = v; }
+  else if (b.dataset.bapp) { const l = d.cur.bank.appraise, id = b.dataset.bapp; d.cur.bank.appraise = l.includes(id) ? l.filter(x => x !== id) : [...l, id]; }
+  else if (b.dataset.bpawn) { const l = d.cur.bank.pawn, id = b.dataset.bpawn; d.cur.bank.pawn = l.includes(id) ? l.filter(x => x !== id) : [...l, id]; }
+  else if (b.dataset.bred) { const l = d.cur.bank.redeem, id = b.dataset.bred; d.cur.bank.redeem = l.includes(id) ? l.filter(x => x !== id) : [...l, id]; if (!l.includes(id) && (preview().pl.items || []).find(i => i.id === id).pawn) { d.cur.bank.redeem = l; toast('Not enough cash.'); } }
+  else if (b.dataset.ptalk) d.cur.prison.talk[b.dataset.ptalk] = true;
+  else if ('pbribe' in b.dataset) d.cur.prison.bribe = !d.cur.prison.bribe;
+  else if ('pescape' in b.dataset) d.cur.prison.escape = !d.cur.prison.escape;
   else if ('repair' in b.dataset) d.repair = !d.repair;
   else if (b.dataset.gun) { const before = d.guns; d.guns = Math.max(0, d.guns + +b.dataset.gun);
     if (d.guns > before) { const { pl } = preview(), want = base.guns + d.guns; // did it actually fit?
@@ -597,7 +815,7 @@ function renderTv() {
       <section><h2>News from the seas</h2><div class="news">${news.length ? news.map(e => `<div>${e.who ? esc(pname(e.who)) + ': ' : ''}${esc(e.text)}${e.chance != null ? ` <span class="muted">(${Math.round(e.chance * 100)}%)</span>` : ''}</div>`).join('') : '<div class="muted" style="border:0">All quiet on the seas.</div>'}</div></section>${host}`;
     if (st.phase === 'end' && !st.anim) {
       const ranked = [...g.players].sort((a, b) => b.gold - a.gold || E.netWorth(g, b) - E.netWorth(g, a));
-      win.innerHTML = `${seal((st.players[g.winner] || {}).animal)}<h1>${esc(pname(g.winner))} is Tai-pan!</h1><div class="it" style="font-size:24px;color:#e8c987">${esc(cap(monthName(g.month)))}, after ${g.month} months.</div><div style="display:flex;flex-direction:column;gap:8px;font-size:24px">${ranked.map((pl, i) => `<div>${i + 1}. ${esc(pname(pl.id))} · ${pl.gold} kg gold · ${fmt(pl.cash)} taels · ${esc(E.S[pl.ship].name.toLowerCase())}</div>`).join('')}</div>`;
+      win.innerHTML = `${seal((st.players[g.winner] || {}).animal)}<h1>${esc(pname(g.winner))} is Tai-pan!</h1><div class="it" style="font-size:24px;color:#e8c987">${esc(cap(monthName(g.month)))}, after ${g.month} months.</div><div style="display:flex;flex-direction:column;gap:8px;font-size:24px">${ranked.map((pl, i) => `<div>${i + 1}. ${esc(pname(pl.id))} · ${pl.gold} kg gold · ${fmt(pl.cash)} taels${E.itemsWorth(pl) ? ` · valuables ${fmt(E.itemsWorth(pl))}` : ''} · ${esc(E.S[pl.ship].name.toLowerCase())}</div>`).join('')}</div>`;
       win.querySelector('.seal').style.cssText += ';width:110px;height:110px;font-size:70px';
     }
   }
@@ -630,10 +848,19 @@ function maybeAnimate(g) {
   if (!last || last.seed !== g.seed || g.month !== last.month + 1 || st.view !== 'tv') return;
   startAnim(last, g);
 }
-function stopAnim() { if ($('bpanels')) $('bpanels').remove(); $('tv').classList.remove('sailing'); if (st.anim) { cancelAnimationFrame(st.anim.raf); st.anim = null; } $('fx').innerHTML = ''; }
+function stopAnim() { if ($('auctionRes')) $('auctionRes').remove(); if ($('bpanels')) $('bpanels').remove(); $('tv').classList.remove('sailing'); if (st.anim) { cancelAnimationFrame(st.anim.raf); st.anim = null; } $('fx').innerHTML = ''; }
 const BATTLE_KINDS = ['pirates', 'liyuen', 'prize', 'order', 'flee', 'letgo', 'volley', 'hit', 'standoff', 'lost', 'booty'];
 // The month on the TV: ships sail halfway, battles are fought live (the player decides each round),
 // then storms are replayed and the ships finish their voyages.
+// the hammer fell in the auction houses: who bought what. Only buyers who were there in person show their seal.
+function auctionPanel(g, m) {
+  if ($('auctionRes')) $('auctionRes').remove();
+  const a = g.auctions; if (!a || a.m !== m) return;
+  const list = a.list.filter(x => x.who || x.agent || x.seller || x.contested); if (!list.length) return;
+  const el = document.createElement('div'); el.id = 'auctionRes';
+  el.innerHTML = `<h3>The auction houses</h3>${list.slice(0, 6).map((x, i) => `<div class="ar" style="animation-delay:${.6 + i * .5}s">${x.who ? seal((st.players[x.who] || {}).animal) : '<span class="seal" style="background:#8a7a5c">?</span>'}<span class="grow"><b>${esc(x.name)}</b><br><span class="small">${esc(E.P[x.port].name)} · ${fmt(x.price)} taels · ${x.who ? esc(pname(x.who)) : x.agent ? 'an agent' : 'a collector'}</span></span></div>`).join('')}`;
+  $('mapwrap').appendChild(el);
+}
 function startAnim(from, to) {
   const ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
   const sp = REDUCED ? .35 : 1, tA = 2200 * sp, tC = 2200 * sp, hold = 1600 * sp;
@@ -647,6 +874,7 @@ function startAnim(from, to) {
   $('toks').innerHTML = to.players.map(pl => `<span class="seal tok anim ${pl.dest || (from.players.find(x => x.id === pl.id) || {}).dest ? 'sea' : ''}" id="tok-${pl.id}" style="background:${tokColor(pl.id)}">${tokChar(pl.id)}</span>`).join('');
   const bannerHtml = `<div id="banner"><div class="sc">${esc(cap(monthName(from.month)))} → ${esc(cap(monthName(to.month)))}</div><div class="bt">${to.players.some(pl => { const q = from.players.find(x => x.id === pl.id); return q && (q.dest || pl.dest || q.port !== pl.port); }) ? 'The fleet sails' : 'A month passes in port'}</div></div>`;
   $('fx').innerHTML = bannerHtml;
+  auctionPanel(to, from.month);
   const a = st.anim = { start: performance.now(), raf: 0, cur: -1, phase: 'out', live: false, groups: null, t1: 0, month: from && from.month != null ? from.month : null };
   const place = (id, f) => { const P = pos[id], el = $('tok-' + id); if (!el) return [0, 0];
     const [x, y] = P.leg ? routePoint(P.leg[0], P.leg[1], f <= .5 ? P.f0 + (P.fmid - P.f0) * f * 2 : P.fmid + ((P.f1 ?? P.fmid) - P.fmid) * (f - .5) * 2) : f <= .5 ? lerp(P.p0, P.mid, f * 2) : lerp(P.mid, P.end || P.mid, (f - .5) * 2);
@@ -858,7 +1086,7 @@ function hostStep(force) {
   for (const p of next.players) { const d = st.players[p.id]; if (p.dest && d && d.hunt && d.hunt.month === mkey(g)) p.hunt = !!d.hunt.on; } // changed at sea
   if (next.winner) E.advance(next, E.captainChoice);
   else { E.startMonth(next);
-    for (const p of inPort) { const d = st.players[p.id], o = d && d.order; if (ready(p) && o.dest === 'stay' && o.job && E.jobsFor(g, p.id).some(j => j.id === o.job.id)) E.work(next, p.id, o.job.id, o.job.opt); } if (next.battles.length) next.battles.forEach(b => { b.askedAt = Date.now(); }); else E.finishMonth(next); }
+    for (const p of inPort) { const d = st.players[p.id], o = d && d.order; if (ready(p) && o.dest === 'stay' && o.job && !E.jailed(next, next.players.find(x => x.id === p.id)) && E.jobsFor(g, p.id).some(j => j.id === o.job.id)) E.work(next, p.id, o.job.id, o.job.opt); } if (next.battles.length) next.battles.forEach(b => { b.askedAt = Date.now(); }); else E.finishMonth(next); }
   const phase = next.winner ? 'end' : 'play';
   writeGame(phase, next).then(() => { st.busy = false; render(); hostStep(false); });
 }

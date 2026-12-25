@@ -89,6 +89,10 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 @keyframes talk{from{transform:scaleY(1)}to{transform:scaleY(2.6) translateY(1px)}}
 @keyframes wIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.face,.face .eyes,.talking .face .mouth{animation:none}.talking .say .w{opacity:1;animation:none}}
+.tag{display:inline-block;font-size:12px;border:1px solid #3b2a1455;border-radius:10px;padding:0 6px;margin-right:4px}
+.card.item{padding:10px 12px}.card.item .choices{margin-top:6px}
+#auctionRes{position:absolute;right:1.5%;top:12%;width:calc(300px * var(--tvz,1) * .6);background:var(--paper);border:2px solid var(--ink);border-radius:6px;padding:.6em .8em;box-shadow:0 4px 14px #0005;z-index:4;font-size:calc(15px * var(--tvz,1) * .6);animation:wIn .5s ease-out}
+#auctionRes h3{font-family:'Pirata One',serif;margin:0 0 .3em;font-size:1.5em}#auctionRes .ar{display:flex;gap:.4em;align-items:center;margin:.25em 0;animation:wIn .4s ease-out both}#auctionRes .seal{width:1.6em;height:1.6em;font-size:1em}
 #mapDate{position:absolute;left:1.6%;top:17.6%;font-family:'Pirata One',serif;font-size:calc(1.9vmin * var(--tvz,1));color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:4px;padding:.15em .7em;box-shadow:0 2px 6px #0003;z-index:3;pointer-events:none}
 #mapwrap{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#d9bd85}
 #mapbox{transition:transform 1.6s ease;position:relative;aspect-ratio:1600/1131;max-width:100%;max-height:100%;width:100%}
@@ -245,6 +249,7 @@ table.inv{width:100%;border-collapse:collapse;font-size:15px}table.inv th{font-f
 <script src="firebase-config.js"></script>
 <script src="net.js"></script>
 <script src="qrcode.js"></script>
+<script src="items.js"></script>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 </body>
