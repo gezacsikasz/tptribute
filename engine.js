@@ -271,48 +271,64 @@ function finishQual(game) { for (const pl of game.players) { pl.savings = pl.cas
 // A month at sea runs in three steps: startMonth rolls who meets whom, battleRound plays one round
 // of the first battle in the queue (the player chooses each time), finishMonth does storms and arrivals.
 function fleeChance(pl, ships) { return Math.min(.85, .35 + .25 * S[pl.ship].speed ** -1 - ships * .02); }
-function battleRound(game, choice, by) {
-  const b = game.battles && game.battles[0]; if (!b) return null;
+// Each enemy ship is its own target: small ones sink with one hit, big ones (war junks) take two.
+// You choose which ship your guns fire at, and how well you aim (0–1, from the phone's timing meter):
+// aim moves each gun's hit chance between 30% and 50% (40% for an average shot, or when the captain decides).
+function foesOf(b) { if (!b.foes) b.foes = Array.from({ length: b.ships0 }, (_, i) => ({ hp: i < b.ships ? (b.toughness || 1) : 0, max: b.toughness || 1 })); return b.foes; }
+const hitChance = aim => .4 + .2 * (Math.max(0, Math.min(1, aim ?? .5)) - .5);
+const foeName = f => f.max > 1 ? 'the big junk' : 'a small junk';
+function battleRound(game, choice, by, id) {
+  const b = game.battles && (id ? game.battles.find(x => x.id === id) : game.battles[0]); if (!b) return null;
   const r = rng(0); r.setState(game.rngState);
-  const pl = game.players.find(p => p.id === b.pid), name = b.name;
+  const pl = game.players.find(p => p.id === b.pid), name = b.name, foes = foesOf(b);
+  const c = typeof choice === 'string' ? { act: choice } : (choice || { act: 'fight' }), act = c.act === 'flee' ? 'flee' : 'fight';
   b.round++;
   const who = by === 'player' ? 'Your orders: ' : by === 'captain' ? 'The captain decides: ' : 'Orders: ';
-  if (choice !== b.last && !(b.kind === 'prize' && choice === 'flee')) { b.last = choice; log(game, pl.id, 'order', { at: pl.dest, choice, guns: pl.guns, ships: b.ships, by }, null, true, who + (choice === 'fight' ? `fight! ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships} ${b.ships === 1 ? 'ship' : 'ships'}` : `run for it! ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships} ${b.ships === 1 ? 'ship' : 'ships'}`)); }
+  if (act !== b.last && !(b.kind === 'prize' && act === 'flee')) { b.last = act; log(game, pl.id, 'order', { at: pl.dest, choice: act, guns: pl.guns, ships: b.ships, by }, null, true, who + (act === 'fight' ? `fight! ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships} ${b.ships === 1 ? 'ship' : 'ships'}` : `run for it!`)); }
   let over = false;
-  if (choice === 'flee' && b.kind === 'prize') { over = 'letgo'; log(game, pl.id, 'letgo', { at: pl.dest }, null, true, `You let ${name} sail on`); }
-  else if (choice === 'flee') {
+  if (act === 'flee' && b.kind === 'prize') { over = 'letgo'; log(game, pl.id, 'letgo', { at: pl.dest }, null, true, `You let ${name} sail on`); }
+  else if (act === 'flee') {
     const p = fleeChance(pl, b.ships), ok = r.chance(p);
     log(game, pl.id, 'flee', { at: pl.dest, enemy: b.kind, round: b.round }, p, ok, ok ? `Escaped from ${name}` : `Tried to flee, but ${name} caught up`);
     if (ok) { pl.stats.fled++; over = 'fled'; }
   } else {
-    let hits = 0; for (let i = 0; i < pl.guns; i++) if (r.chance(.4)) hits++;
-    const sunk = Math.min(b.ships, Math.floor(hits / b.toughness));
-    b.ships -= sunk; pl.stats.sunk += sunk;
-    log(game, pl.id, 'volley', { at: pl.dest, round: b.round, guns: pl.guns, hits, sunk }, .4, hits > 0, `Your ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} fired: ${hits} ${hits === 1 ? 'hit' : 'hits'}, ${sunk} sunk`);
+    const alive = foes.map((f, i) => i).filter(i => foes[i].hp > 0);
+    let tgt = alive.includes(+c.target) ? +c.target : alive.sort((a, b) => foes[a].hp - foes[b].hp)[0]; // the captain goes for the weakest
+    const p = hitChance(by === 'player' ? c.aim : .5); let hits = 0; for (let i = 0; i < pl.guns; i++) if (r.chance(p)) hits++;
+    let left = hits, sunk = 0; const first = foes[tgt];
+    const order = [tgt, ...foes.map((f, i) => i).filter(i => i !== tgt && foes[i].hp > 0).sort((a, b) => foes[a].hp - foes[b].hp)];
+    for (const i of order) { while (left > 0 && foes[i].hp > 0) { foes[i].hp--; left--; if (!foes[i].hp) sunk++; } if (!left) break; }
+    b.ships = foes.filter(f => f.hp > 0).length; pl.stats.sunk += sunk;
+    const aimTxt = by === 'player' && c.aim != null ? (c.aim > .8 ? ', a fine shot' : c.aim < .3 ? ', a poor shot' : '') : '';
+    log(game, pl.id, 'volley', { at: pl.dest, round: b.round, guns: pl.guns, hits, sunk, target: tgt }, p, hits > 0, `Your ${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} fired at ${foeName(first)}${aimTxt}: ${hits} ${hits === 1 ? 'hit' : 'hits'}, ${sunk} sunk`);
   }
   if (!over && b.ships > 0) {
-    let dmg = 0; for (let i = 0; i < b.ships; i++) if (r.chance(b.aim)) dmg += r.int(2, 6);
+    let dmg = 0; for (const f of foes) if (f.hp > 0 && r.chance(b.aim + (f.max > 1 ? .05 : 0))) dmg += r.int(2, 6) + (f.max > 1 ? 1 : 0);
     dmg = Math.round(dmg * (S[pl.ship].cargo >= 250 ? .6 : 1));
     pl.hull = Math.max(0, pl.hull - dmg);
     log(game, pl.id, 'hit', { at: pl.dest, round: b.round, dmg }, b.aim, dmg > 0, dmg > 0 ? `Enemy fire: hull −${dmg}%` : 'Enemy fire missed');
   }
+  const worth = list => list.reduce((a, f) => a + b.booty * (f.max > 1 ? 1.6 : 1) / (b.toughness > 1 ? 1.6 : 1), 0);
   if (!over) {
     if (pl.hull <= 0) { pl.hold = {}; pl.paid = {}; pl.hull = 20; pl.stats.robbed++; over = 'lost'; log(game, pl.id, 'lost', { at: pl.dest }, null, true, `${name[0].toUpperCase() + name.slice(1)} took the whole cargo`); }
-    else if (b.ships === 0) { const booty = Math.round(b.booty * b.ships0 * (.6 + r.next() * .8)); pl.cash += booty; over = 'won';
+    else if (b.ships === 0) { const booty = Math.round(worth(foes) * (.6 + r.next() * .8)); pl.cash += booty; over = 'won';
       if (b.kind === 'prize') { const g = r.pick(GOODS.filter(x => x.base < 200)), q = Math.min(cargoFree(pl), r.int(3, 8) * b.ships0); if (q > 0) pl.hold[g.id] = (pl.hold[g.id] || 0) + q;
         log(game, pl.id, 'booty', { at: pl.dest, booty }, null, true, `Prize taken! ${booty} taels${q > 0 ? ` and ${q} chests of ${g.name.toLowerCase()}` : ''}`); }
       else log(game, pl.id, 'booty', { at: pl.dest, booty }, null, true, `Victory! Booty from ${name}: ${booty} taels`); }
     else if (b.round >= 8) { over = 'standoff'; log(game, pl.id, 'standoff', { at: pl.dest }, null, true, `The ${b.kind === 'liyuen' ? 'war junks' : 'pirates'} broke off. Hull at ${pl.hull}%`); }
   }
-  if (over && over !== 'won' && over !== 'lost' && b.ships0 > b.ships) { // ships you sank still pay, even if you broke off
-    const sunk = b.ships0 - b.ships, salv = Math.round(b.booty * sunk * .5 * (.6 + r.next() * .8)); pl.cash += salv;
-    log(game, pl.id, 'booty', { at: pl.dest, booty: salv }, null, true, `Salvage from ${sunk} sunk ${sunk === 1 ? 'ship' : 'ships'}: ${salv} taels`); }
-  if (over) { b.over = over; game.battles.shift(); }
+  const down = foes.filter(f => f.hp <= 0);
+  if (over && over !== 'won' && over !== 'lost' && down.length) { // ships you sank still pay, even if you broke off
+    const salv = Math.round(worth(down) * .5 * (.6 + r.next() * .8)); pl.cash += salv;
+    log(game, pl.id, 'booty', { at: pl.dest, booty: salv }, null, true, `Salvage from ${down.length} sunk ${down.length === 1 ? 'ship' : 'ships'}: ${salv} taels`); }
+  if (over) { b.over = over; game.battles = game.battles.filter(x => x !== b); }
   game.rngState = r.state();
   return over;
 }
 
-function enemyFor(kind, r, pl) {
+function enemyFor(kind, r, pl) { const en = enemyBase(kind, r, pl), big = kind === 'liyuen' ? 1 : kind === 'prize' ? 0 : .3;
+  en.foes = Array.from({ length: en.ships }, () => { const m = r.chance(big) ? 2 : 1; return { hp: m, max: m }; }); return en; }
+function enemyBase(kind, r, pl) {
   const size = S[pl.ship].cargo;
   if (kind === 'liyuen') return { kind, name: "Li Yuen's fleet", ships: r.int(6, 12) + Math.round(size / 60), toughness: 2, aim: .35, booty: 180 };
   if (kind === 'prize') { const n = r.int(1, 2); return { kind, name: n > 1 ? 'the merchantmen' : 'the merchant junk', ships: n, toughness: 1, aim: .12, booty: 200 }; }
@@ -358,6 +374,6 @@ function netWorth(game, pl) { // i taels, med lasten värderad till medelpris
   return pl.cash + pl.gold * (CFG.goldPrice[0] + CFG.goldPrice[1]) / 2 + Object.entries(pl.hold).reduce((a, [g, q]) => a + q * G[g].base, 0) + Math.round(S[pl.ship].price * CFG.tradeIn);
 }
 
-const api = { activeEvent, QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
+const api = { activeEvent, hitChance, foesOf, QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TaipanEngine = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

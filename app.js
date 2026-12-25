@@ -91,12 +91,12 @@ function renderPhone() {
     foot.innerHTML = `<button class="small" id="sw" style="border:0;text-decoration:underline">Switch screen</button>`; $('sw').onclick = backToStart; return;
   }
   if (pl.dest) {
-    const b = g.battles && g.battles[0];
-    if (b && b.pid === st.uid) return renderBattle(head, body, foot, g, pl, b);
+    const mineB = (g.battles || []).find(x => x.pid === st.uid), b = !mineB && (g.battles || [])[0];
+    if (mineB) return renderBattle(head, body, foot, g, pl, mineB);
     head.innerHTML = `<div class="small muted sc">${esc(monthName(g.month))} · at sea</div><h1>Bound for ${esc(E.P[pl.dest].name)}</h1><div class="small muted it">Arriving in ${esc(monthName(pl.eta))}.</div>`;
     const hd = (st.players[st.uid] || {}).hunt, hunting = hd && hd.month === mkey(g) ? hd.on : !!pl.hunt;
     const huntHtml = `<div class="card"><h2>This month at sea</h2><div class="seg" style="grid-template-columns:1fr 1fr;margin-top:6px">${[[false, 'Sail peacefully'], [true, 'Hunt for prizes']].map(([k, n]) => `<button data-seahunt="${k ? 1 : 0}" class="${hunting === k ? 'on' : ''}" style="font-size:14px">${n}</button>`).join('')}</div><div class="small muted it" style="margin-top:6px">Hunting: merchant junks to seize for booty and cargo, but pirates find you more often too.</div></div>`;
-    body.innerHTML = (b ? `<div class="note">${esc(pname(b.pid))} is fighting ${esc(b.name)}. Watch the TV!</div>` : '') + huntHtml + shipHtml(pl) + holdHtml(pl) + `<h2>Latest</h2>` + logHtml(pl, 8);
+    body.innerHTML = (b ? `<div class="note">${(g.battles || []).map(x => `${esc(pname(x.pid))} is fighting ${esc(x.name)}`).join(' · ')}. Watch the TV!</div>` : '') + huntHtml + shipHtml(pl) + holdHtml(pl) + `<h2>Latest</h2>` + logHtml(pl, 8);
     foot.innerHTML = `<div class="small muted it" style="text-align:center">The TV shows the voyage. You trade again when you arrive.</div>`;
     return;
   }
@@ -361,19 +361,38 @@ function paidHtml(pl, gd, price) { // what the chests still in the hold cost, on
   const avg = Math.round(paid / have), diff = price - avg;
   return `<div class="paid">paid ${fmt(avg)} each${diff ? ` · <b style="color:${diff > 0 ? 'var(--green)' : 'var(--red)'}">${diff > 0 ? '+' : '−'}${fmt(Math.abs(diff))}</b>` : ''}</div>`;
 }
+function put(el, h) { if (el._h !== h || el.firstChild !== el._first || !el.firstChild) { el.innerHTML = h; el._h = h; el._first = el.firstChild; } } // rebuild only when changed, so taps aren't lost
 function renderBattle(head, body, foot, g, pl, b) {
-  const d = st.players[st.uid] || {}, answered = d.battle && d.battle.id === b.id && d.battle.round === b.round ? d.battle.choice : null;
-  const lines = (g.log || []).filter(e => e.m === g.month && e.who === st.uid && BATTLE_KINDS.includes(e.kind)).slice(-8);
+  for (const el of [head, body, foot]) if (!el.__hp) { el.__hp = 1; Object.defineProperty(el, '__h', { set(v) { put(el, v); } }); }
+  const d = st.players[st.uid] || {}, answered = d.battle && d.battle.id === b.id && d.battle.round === b.round ? d.battle : null;
+  const lines = (g.log || []).filter(e => e.m === g.month && e.who === st.uid && BATTLE_KINDS.includes(e.kind)).slice(-6);
   const flee = Math.round(E.fleeChance(pl, b.ships) * 100), sail = b.kind === 'liyuen' ? '#9b2d20' : b.kind === 'prize' ? '#d8c08a' : '#1f1a14';
-  head.innerHTML = `<div class="small muted sc">${esc(monthName(g.month))} · bound for ${esc(E.P[pl.dest].name)}</div><h1 style="color:var(--red)">${b.kind === 'liyuen' ? "Li Yuen's fleet!" : b.kind === 'prize' ? 'A prize!' : 'Pirates!'}</h1><div class="small it">${b.round ? `Round ${b.round + 1}. ` : ''}${b.ships} of ${b.ships0} ${b.kind === 'liyuen' ? 'war junks' : b.kind === 'prize' ? 'merchant junks' : 'pirate junks'} still ${b.kind === 'prize' ? 'afloat' : 'in the fight'}.</div>`;
-  body.innerHTML = `<div class="foes">${Array.from({ length: Math.min(10, b.ships0) }, (_, i) => `<span class="${i >= b.ships ? 'down' : ''}">${JUNK(sail)}</span>`).join('')}</div>
-    <div class="card"><div class="row"><b class="grow">${esc(E.S[pl.ship].name)}</b><span>${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'}</span></div><div class="small">Hull ${pl.hull}%</div><div class="bar"><i style="width:${pl.hull}%;background:${pl.hull < 50 ? 'var(--red)' : 'var(--ink)'}"></i></div>
-      <div class="small muted" style="margin-top:6px">Each gun hits 40% of the time. If the hull reaches 0, they take your whole cargo.</div></div>
-    ${lines.length ? `<div>${lines.map(e => `<div class="logl"><span>${esc(e.text)}</span><span style="white-space:nowrap;color:${e.ok ? 'var(--green)' : 'var(--red)'}">${e.chance != null && e.kind !== 'pirates' && e.kind !== 'liyuen' ? Math.round(e.chance * 100) + '%' : ''}</span></div>`).join('')}</div>` : ''}`;
-  foot.innerHTML = answered
-    ? `<div class="note" style="text-align:center">Orders given: <b>${answered === 'fight' ? 'Fight!' : b.kind === 'prize' ? 'Let her go.' : 'Run for it!'}</b> Watch the TV…</div>`
-    : `<div class="row"><button class="main grow" data-order="fight">Fight!<br><span style="font-size:14px;font-family:'IM Fell English',serif">${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} against ${b.ships}</span></button><button class="main grow" data-order="flee" style="background:var(--ink)">${b.kind === 'prize' ? 'Let her go' : 'Flee'}<br><span style="font-size:14px;font-family:'IM Fell English',serif">${b.kind === 'prize' ? 'no risk' : flee + '% chance'}</span></button></div><div class="small muted it" style="text-align:center" id="bcount"></div>`;
-  for (const btn of foot.querySelectorAll('[data-order]')) btn.onclick = () => { writeMine({ battle: { id: b.id, round: b.round, choice: btn.dataset.order } }); render(); hostStep(false); };
+  const foes = E.foesOf(clone(b)), key = b.id + ':' + b.round, alive = foes.map((f, i) => i).filter(i => foes[i].hp > 0);
+  if (!st.bSel || st.bSel.id !== b.id || !alive.includes(st.bSel.target)) st.bSel = { id: b.id, target: alive.slice().sort((x, y) => foes[x].hp - foes[y].hp)[0] };
+  const tgt = st.bSel.target;
+  head.__h = `<div class="small muted sc">${esc(monthName(g.month))} · bound for ${esc(E.P[pl.dest].name)}</div><h1 style="color:var(--red)">${b.kind === 'liyuen' ? "Li Yuen's fleet!" : b.kind === 'prize' ? 'A prize!' : 'Pirates!'}</h1><div class="small it">Round ${b.round + 1}. ${b.ships} of ${b.ships0} ${b.kind === 'liyuen' ? 'war junks' : b.kind === 'prize' ? 'merchant junks' : 'pirate junks'} still ${b.kind === 'prize' ? 'afloat' : 'in the fight'}.</div>`;
+  const others = (g.battles || []).filter(x => x.pid !== st.uid);
+  body.__h = `<div class="small muted">${answered ? 'Your guns are aimed at:' : 'Tap the ship to fire at:'}</div>
+    <div class="foes pick">${foes.map((f, i) => `<button type="button" data-foe="${i}" class="foe-b ${f.hp <= 0 ? 'down' : ''} ${i === tgt && f.hp > 0 ? 'sel' : ''} ${f.max > 1 ? 'big' : ''}" ${f.hp <= 0 || answered ? 'disabled' : ''} aria-label="${f.max > 1 ? 'Big junk' : 'Small junk'}${f.hp <= 0 ? ', sunk' : ''}">${JUNK(sail)}<span class="hp">${f.hp > 0 ? '●'.repeat(f.hp) + '○'.repeat(f.max - f.hp) : '✕'}</span></button>`).join('')}</div>
+    <div class="small muted it" style="margin:2px 0 8px">Small junks sink with one hit. Big ones take two, hit harder and carry more booty.</div>
+    <div class="card"><div class="row"><b class="grow">${esc(E.S[pl.ship].name)}</b><span>${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'}</span></div><div class="small">Hull ${pl.hull}%</div><div class="bar"><i style="width:${pl.hull}%;background:${pl.hull < 50 ? 'var(--red)' : 'var(--ink)'}"></i></div></div>
+    ${lines.length ? `<div>${lines.map(e => `<div class="logl"><span>${esc(e.text)}</span><span style="white-space:nowrap;color:${e.ok ? 'var(--green)' : 'var(--red)'}">${e.chance != null && e.kind !== 'pirates' && e.kind !== 'liyuen' ? Math.round(e.chance * 100) + '%' : ''}</span></div>`).join('')}</div>` : ''}
+    ${others.length ? `<div class="small muted it" style="margin-top:6px">Also fighting right now: ${others.map(x => esc(pname(x.pid))).join(', ')}.</div>` : ''}`;
+  for (const btn of body.querySelectorAll('[data-foe]')) btn.onclick = () => { st.bSel.target = +btn.dataset.foe; render(); };
+  const send = (choice, aim) => { writeMine({ battle: { id: b.id, round: b.round, choice, target: tgt, aim: aim ?? null } }); st.aiming = null; render(); hostStep(false); };
+  if (answered) {
+    const q = answered.aim;
+    foot.__h = `<div class="note" style="text-align:center">${answered.choice === 'fight' ? `Fire! ${q != null ? (q > .8 ? 'A fine shot' : q < .3 ? 'A poor shot' : 'A fair shot') + ` (${Math.round(E.hitChance(q) * 100)}% per gun).` : ''}` : b.kind === 'prize' ? 'Let her go.' : 'Run for it!'} Watch the TV…</div>`;
+  } else if (st.aiming === key) { // the aiming meter: stop the needle in the middle
+    foot.__h = `<div class="small" style="text-align:center;margin-bottom:4px">Stop the needle in the gold for the best shot</div><div class="meter" id="meter"><i class="zone"></i><i class="needle" id="needle"></i></div><button class="main" id="fireNow" style="margin-top:8px">FIRE!</button>`;
+    const period = 1300, posAt = now => (1 - Math.cos((now - st.aimT0) / period * Math.PI * 2)) / 2;
+    if (!st.aimLoop) { const run = now => { const n = $('needle'); if (!n || !st.aiming) { st.aimLoop = false; return; } n.style.left = posAt(now) * 100 + '%'; requestAnimationFrame(run); }; st.aimLoop = true; requestAnimationFrame(run); }
+    $('fireNow').onclick = () => send('fight', Math.max(0, 1 - Math.abs(posAt(performance.now()) - .5) * 2));
+  } else {
+    foot.__h = `<div class="row"><button class="main grow" id="aimBtn">Aim &amp; fire<br><span style="font-size:14px;font-family:'IM Fell English',serif">${pl.guns} ${pl.guns === 1 ? 'gun' : 'guns'} · 30–50% each</span></button><button class="main grow" id="fleeBtn" style="background:var(--ink)">${b.kind === 'prize' ? 'Let her go' : 'Flee'}<br><span style="font-size:14px;font-family:'IM Fell English',serif">${b.kind === 'prize' ? 'no risk' : flee + '% chance'}</span></button></div><div class="small muted" id="bcount" style="text-align:center"></div>`;
+    $('aimBtn').onclick = () => { st.aiming = key; st.aimT0 = performance.now(); render(); };
+    $('fleeBtn').onclick = () => send('flee');
+  }
   const tick = () => { const c = $('bcount'); if (!c) { clearInterval(st.bTick); st.bTick = null; return; } const left = Math.max(0, Math.ceil((BATTLE_WAIT - (Date.now() - (b.askedAt || Date.now()))) / 1000)); c.textContent = `The captain decides in ${left} s if you don't.`; };
   clearInterval(st.bTick); st.bTick = setInterval(tick, 1000); tick();
 }
@@ -598,7 +617,7 @@ function maybeAnimate(g) {
   if (!last || last.seed !== g.seed || g.month !== last.month + 1 || st.view !== 'tv') return;
   startAnim(last, g);
 }
-function stopAnim() { $('tv').classList.remove('sailing'); if (st.anim) { cancelAnimationFrame(st.anim.raf); st.anim = null; } $('fx').innerHTML = ''; }
+function stopAnim() { if ($('bpanels')) $('bpanels').remove(); $('tv').classList.remove('sailing'); if (st.anim) { cancelAnimationFrame(st.anim.raf); st.anim = null; } $('fx').innerHTML = ''; }
 const BATTLE_KINDS = ['pirates', 'liyuen', 'prize', 'order', 'flee', 'letgo', 'volley', 'hit', 'standoff', 'lost', 'booty'];
 // The month on the TV: ships sail halfway, battles are fought live (the player decides each round),
 // then storms are replayed and the ships finish their voyages.
@@ -625,8 +644,8 @@ function startAnim(from, to) {
     if (a.phase === 'out') { for (const pl of to.players) at[pl.id] = place(pl.id, .5 * ease(Math.min(1, el / tA))); if (el >= tA) a.phase = 'sea'; }
     else for (const pl of to.players) at[pl.id] = place(pl.id, a.phase === 'home' ? .5 + .5 * ease(Math.min(1, (el - a.t1) / tC)) : .5);
     if (a.phase === 'sea') {
-      const b = g && g.month === to.month && g.battles && g.battles[0];
-      if (b) { a.live = true; liveBattle(b, at[b.pid], g); }
+      const bl = g && g.month === to.month && g.battles && g.battles.length ? g.battles : null;
+      if (bl) { a.live = true; liveBattles(bl, at, g); }
       else if (g && g.month === to.month && !g.battles) { // the month is finished: replay what was not shown live, then sail home
         const fin = g; for (const pl of fin.players) { const P = pos[pl.id]; if (P.leg) P.f1 = pl.dest ? fracOf(fin, pl) : 1; else P.end = tokenPos(fin, pl); }
         $('routes').innerHTML = routesSvg(fin, from);
@@ -636,7 +655,7 @@ function startAnim(from, to) {
           let cur = null; for (const e of ev) { if (!cur || ['pirates', 'liyuen', 'prize', 'storm', 'job'].includes(e.kind)) a.groups.push(cur = { id: pl.id, ev: [] }); cur.ev.push(e); }
         }
         let t = el; for (const gr of a.groups) { gr.dur = (1400 + Math.min(8, gr.ev.length) * 900) * sp; gr.t0 = t; t += gr.dur; }
-        a.t1 = t; a.phase = 'replay'; a.liveId = null; $('fx').innerHTML = a.live ? '' : bannerHtml;
+        a.t1 = t; a.phase = 'replay'; a.liveId = null; if ($('bpanels')) $('bpanels').remove(); $('fx').innerHTML = a.live ? '' : bannerHtml;
       }
     }
     if (a.phase === 'replay') {
@@ -649,6 +668,26 @@ function startAnim(from, to) {
     a.raf = requestAnimationFrame(frame);
   };
   a.raf = requestAnimationFrame(frame);
+}
+// all of this month's battles at once: a ring on the map for each ship, and a panel per battle
+function liveBattles(list, at, g) {
+  const a = st.anim, fx = $('fx'), key = list.map(b => b.id).join();
+  if (a.liveKey !== key) { a.liveKey = key; fx.innerHTML = list.map(b => { const [x, y] = at[b.pid] || [50, 50]; return `<div class="ring" style="left:${x}%;top:${y}%"></div>`; }).join(''); }
+  let el = $('bpanels'); if (!el) { el = document.createElement('div'); el.id = 'bpanels'; $('mapwrap').appendChild(el); }
+  a.vol = a.vol || {};
+  const now = Date.now(), parts = list.map(b => {
+    const lines = (g.log || []).filter(e => e.m === g.month && e.who === b.pid && BATTLE_KINDS.includes(e.kind));
+    const vols = lines.filter(e => e.kind === 'volley' || (e.kind === 'hit' && e.data && e.data.dmg > 0)).length;
+    if ((a.vol[b.id] ?? vols) < vols && at[b.pid]) puff({ xy: at[b.pid] }, 'volley'); a.vol[b.id] = vols;
+    const pl = g.players.find(p => p.id === b.pid) || {}, d = st.players[b.pid] || {}, answered = d.battle && d.battle.id === b.id && d.battle.round === b.round;
+    const left = Math.max(0, Math.ceil((BATTLE_WAIT - (now - (b.askedAt || now))) / 1000)), sail = b.kind === 'liyuen' ? '#9b2d20' : b.kind === 'prize' ? '#d8c08a' : '#1f1a14';
+    const foes = E.foesOf(clone(b));
+    return `<div class="bpanel"><div class="row" style="gap:8px">${seal((st.players[b.pid] || {}).animal)}<div class="grow"><div class="nm">${esc(pname(b.pid))}</div><div class="small muted">${b.kind === 'liyuen' ? "meets Li Yuen's fleet" : b.kind === 'prize' ? 'goes after a prize' : 'is attacked by pirates'} · round ${b.round + 1}</div></div></div>
+      <div class="bfoes">${foes.map(f => `<span class="${f.hp <= 0 ? 'down' : ''} ${f.max > 1 ? 'big' : ''}">${JUNK(sail)}</span>`).join('')}</div>
+      <div class="small">Hull ${pl.hull ?? '?'}%</div><div class="bar"><i style="width:${pl.hull || 0}%;background:${pl.hull < 50 ? 'var(--red)' : 'var(--ink)'}"></i></div>
+      <div class="blines">${lines.slice(-3).map(e => `<div class="${e.kind === 'booty' || (e.kind === 'volley' && e.data && e.data.sunk) || (e.kind === 'flee' && e.ok) ? 'good' : e.kind === 'lost' || (e.kind === 'hit' && e.data && e.data.dmg) || (e.kind === 'flee' && !e.ok) ? 'bad' : ''}">${esc(e.text)}</div>`).join('')}</div>
+      <div class="small it muted">${answered ? 'Orders received…' : `Waiting for orders · ${left} s`}</div></div>`; });
+  const html = parts.join(''); if (el._h !== html) { el.innerHTML = html; el._h = html; }
 }
 // one battle, live, on the TV
 function liveBattle(b, xy, g) {
@@ -806,22 +845,27 @@ function hostStep(force) {
   for (const p of next.players) { const d = st.players[p.id]; if (p.dest && d && d.hunt && d.hunt.month === mkey(g)) p.hunt = !!d.hunt.on; } // changed at sea
   if (next.winner) E.advance(next, E.captainChoice);
   else { E.startMonth(next);
-    for (const p of inPort) { const d = st.players[p.id], o = d && d.order; if (ready(p) && o.dest === 'stay' && o.job && E.jobsFor(g, p.id).some(j => j.id === o.job.id)) E.work(next, p.id, o.job.id, o.job.opt); } if (next.battles.length) next.battles[0].askedAt = Date.now(); else E.finishMonth(next); }
+    for (const p of inPort) { const d = st.players[p.id], o = d && d.order; if (ready(p) && o.dest === 'stay' && o.job && E.jobsFor(g, p.id).some(j => j.id === o.job.id)) E.work(next, p.id, o.job.id, o.job.opt); } if (next.battles.length) next.battles.forEach(b => { b.askedAt = Date.now(); }); else E.finishMonth(next); }
   const phase = next.winner ? 'end' : 'play';
   writeGame(phase, next).then(() => { st.busy = false; render(); hostStep(false); });
 }
 // a battle is under way: wait for the player's orders (or the clock), then play one round
-function hostBattle(force) {
-  const g = st.game, b = g.battles[0], d = st.players[b.pid] || {};
-  const ans = d.battle && d.battle.id === b.id && d.battle.round === b.round ? d.battle.choice : null;
-  const waited = Date.now() - (b.askedAt || 0);
+function hostBattle(force) { // every battle runs at its own pace: a round is played when its player has answered (or the 30 s are up)
+  const g = st.game, now = Date.now(), due = [];
+  let wake = Infinity;
+  for (const b of g.battles) {
+    const d = st.players[b.pid] || {}, ans = d.battle && d.battle.id === b.id && d.battle.round === b.round ? d.battle : null, waited = now - (b.askedAt || 0);
+    if (force || (waited >= ROUND_GAP && (ans || waited >= BATTLE_WAIT))) due.push([b, ans]);
+    else wake = Math.min(wake, (b.askedAt || 0) + (ans ? ROUND_GAP : BATTLE_WAIT));
+  }
   clearTimeout(st.battleTimer);
-  if (!force && waited < ROUND_GAP) { st.battleTimer = setTimeout(() => hostStep(false), ROUND_GAP - waited + 50); return; }
-  if (!ans && !force && waited < BATTLE_WAIT) { st.battleTimer = setTimeout(() => hostStep(false), BATTLE_WAIT - waited + 50); return; }
+  if (!due.length) { st.battleTimer = setTimeout(() => hostStep(false), Math.max(50, wake - now + 50)); return; }
   st.busy = true;
-  const next = clone(g), pl = next.players.find(p => p.id === b.pid);
-  E.battleRound(next, ans || E.captainChoice(pl, next.battles[0]), ans ? 'player' : 'captain');
-  if (next.battles.length) next.battles[0].askedAt = Date.now(); else E.finishMonth(next);
+  const next = clone(g);
+  for (const [b, ans] of due) { const nb = next.battles.find(x => x.id === b.id), pl = next.players.find(p => p.id === b.pid); if (!nb) continue;
+    E.battleRound(next, ans ? { act: ans.choice, target: ans.target, aim: ans.aim } : E.captainChoice(pl, nb), ans ? 'player' : 'captain', b.id);
+    const still = next.battles.find(x => x.id === b.id); if (still) still.askedAt = Date.now(); }
+  if (!next.battles.length) E.finishMonth(next);
   writeGame('play', next).then(() => { st.busy = false; render(); hostStep(false); });
 }
 
