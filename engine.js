@@ -405,7 +405,8 @@ const HOUSE_NAME = { ningbo: 'qianzhuang', amoy: 'qianzhuang', macao: 'qianzhuan
 const lender = port => BANKS[port] ? { bank: true, name: BANKS[port], pct: .3, rate: .05, sure: 1 } : { bank: false, name: 'The ' + (HOUSE_NAME[port] || 'pawnbroker'), pct: .2, rate: .15, sure: .85 };
 const APPRAISE_FEE = 50, AUCTION_FEE = .1, AGENT_FEE = 100, AGENT_CUT = .1, PAWN_MONTHS = 24;
 function hash(t) { let h = 2166136261; t = String(t); for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return h >>> 0; }
-const roll = (...k) => rng(hash(k.join('|'))).next(); // a fixed coin for a fixed question: asking again gives the same answer
+const mix = h => { h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; return h >>> 0; };
+const roll = (...k) => { const r = rng(mix(hash(k.join('|')))); r.next(); return r.next(); }; // a fixed coin for a fixed question: asking again gives the same answer // a fixed coin for a fixed question: asking again gives the same answer
 const r50 = v => Math.max(50, Math.round(v / 50) * 50);
 function mkItem(r, k, id, src) {
   const c = CAT[k], claim = r50(r.range(c.v[0], c.v[1]) * (r.chance(.15) ? 1.6 : 1));
@@ -416,12 +417,12 @@ function mkItem(r, k, id, src) {
 function pickKind(r, port) { const local = IT.filter(c => c.from.includes(port)); return (local.length && r.chance(.6) ? r.pick(local) : r.pick(IT)).k; }
 function backroomFor(game, port) { // two or three pieces in the back room this month; nobody asks where they came from
   const r = rng(hash(`${game.seed}|${game.month}|${port}|back`)), n = r.int(2, 3), out = [];
-  for (let i = 0; i < n; i++) { const it = mkItem(r, pickKind(r, port), `b${game.month}.${port}.${i}`, 'back'); it.ask = Math.round(it.claim * r.range(.35, .6) / 10) * 10; if (!(game.taken || {})[it.id]) out.push(it); }
+  for (let i = 0; i < n; i++) { const it = mkItem(r, pickKind(r, port), `b${game.month}.${port}.${i}.${game.seed % 100000}`, 'back'); it.ask = Math.round(it.claim * r.range(.35, .6) / 10) * 10; if (!(game.taken || {})[it.id]) out.push(it); }
   return out;
 }
 function lotsFor(game, port) { // the auction house: a few pieces of its own, plus whatever merchants have consigned
   const r = rng(hash(`${game.seed}|${game.month}|${port}|lots`)), n = r.int(2, 3), out = [];
-  for (let i = 0; i < n; i++) { const it = mkItem(r, pickKind(r, port), `a${game.month}.${port}.${i}`, 'lot'); it.reserve = r50(it.claim * .4); out.push(it); }
+  for (let i = 0; i < n; i++) { const it = mkItem(r, pickKind(r, port), `a${game.month}.${port}.${i}.${game.seed % 100000}`, 'lot'); it.reserve = r50(it.claim * .4); out.push(it); }
   for (const pl of game.players) for (const it of pl.items || []) if (it.at === port && it.consign && !it.pawn) out.push({ ...it, reserve: it.consign, owner: pl.id });
   return out;
 }
@@ -505,11 +506,22 @@ function escape(game, pid, preview) {
   else { pl.jail = Math.min(pl.jail + 2, game.month + 7); log(game, pid, 'caught', { at: pl.port }, p, false, 'Caught at the wall. Two more months.'); }
   game.rngState = r.state(); return true;
 }
+function settleLot(game, port, lot, sold, bidders, results) { // the hammer has fallen (sold = { pid, via, price } or null): pay the seller, hand over the piece, tell everyone
+    const seller = lot.owner && plOf(game, lot.owner), name = CAT[lot.k].name;
+    for (const b of bidders) if (b.pid && b.via === 'self' && (!sold || sold.pid !== b.pid)) log(game, b.pid, 'auction', { port }, null, false, sold ? `Outbid for the ${name.toLowerCase()} in ${P[port].name}: it went for ${sold.price} taels` : `The ${name.toLowerCase()} in ${P[port].name} did not sell`);
+    if (!sold) { if (seller) log(game, seller.id, 'auction', { port }, null, false, `No bid above your reserve for the ${name.toLowerCase()} in ${P[port].name}. It stays on offer.`); return; }
+    if (seller) { const net = Math.round(sold.price * (1 - AUCTION_FEE)); seller.cash += net; seller.items = seller.items.filter(i => i.id !== lot.id);
+      log(game, seller.id, 'auction', { port }, null, true, `Your ${name.toLowerCase()} sold in ${P[port].name} for ${sold.price} taels (${net} after the house's cut)`); }
+    if (sold.pid) { const pl = plOf(game, sold.pid), { owner, reserve, consign: _c, ...clean } = lot; pl.items = pl.items || [];
+      pl.items.push({ ...clean, at: sold.via === 'agent' ? port : null, consign: null, paid: sold.price, got: game.month }); // in person: you waited for the hammer, then sailed with it
+      log(game, pl.id, 'auction', { port }, null, true, sold.via === 'agent' ? `Your agent in ${P[port].name} bought the ${name.toLowerCase()} for ${sold.price} taels (+${Math.round(sold.price * AGENT_CUT)} commission). It waits for you there.` : `You won the ${name.toLowerCase()} for ${sold.price} taels`); }
+    results.push({ port, k: lot.k, name, price: sold.price, who: sold.via === 'self' ? sold.pid : null, agent: sold.via === 'agent', seller: lot.owner || null, contested: bidders.some(b => b.pid) });
+}
 // the hammer falls: at the end of the month every auction house sells to its best bid (second price plus a step)
 function resolveAuctions(game, r) {
   const results = [], ports = new Set([...(game.bids || []).map(b => b.port)]);
   for (const pl of game.players) { for (const it of pl.items || []) if (it.consign && !it.pawn && it.at) ports.add(it.at); for (const p of Object.keys(pl.agents || {})) ports.add(p); }
-  for (const port of ports) for (const lot of lotsFor(game, port)) {
+  for (const port of ports) for (const lot of lotsFor(game, port).filter(l => !(game.liveDone || []).includes(l.id))) {
     const bidders = [];
     for (const b of (game.bids || []).filter(b => b.lot === lot.id)) bidders.push({ pid: b.pid, via: 'self', max: b.max });
     for (const pl of game.players) { const a = pl.agents && pl.agents[port]; if (!a || pl.id === lot.owner || bidders.some(b => b.pid === pl.id)) continue;
@@ -525,23 +537,74 @@ function resolveAuctions(game, r) {
         else { const c = Math.round(price * (1 + AGENT_CUT)); if (!a || a.budget < c) continue; a.budget -= c; } }
       sold = { ...w, price }; break;
     }
-    const seller = lot.owner && plOf(game, lot.owner), name = CAT[lot.k].name;
-    for (const b of bidders) if (b.pid && b.via === 'self' && (!sold || sold.pid !== b.pid)) log(game, b.pid, 'auction', { port }, null, false, sold ? `Outbid for the ${name.toLowerCase()} in ${P[port].name}: it went for ${sold.price} taels` : `The ${name.toLowerCase()} in ${P[port].name} did not sell`);
-    if (!sold) { if (seller) log(game, seller.id, 'auction', { port }, null, false, `No bid above your reserve for the ${name.toLowerCase()} in ${P[port].name}. It stays on offer.`); continue; }
-    if (seller) { const net = Math.round(sold.price * (1 - AUCTION_FEE)); seller.cash += net; seller.items = seller.items.filter(i => i.id !== lot.id);
-      log(game, seller.id, 'auction', { port }, null, true, `Your ${name.toLowerCase()} sold in ${P[port].name} for ${sold.price} taels (${net} after the house's cut)`); }
-    if (sold.pid) { const pl = plOf(game, sold.pid), { owner, reserve, consign: _c, ...clean } = lot; pl.items = pl.items || [];
-      pl.items.push({ ...clean, at: sold.via === 'agent' ? port : null, consign: null, paid: sold.price, got: game.month }); // in person: you waited for the hammer, then sailed with it
-      log(game, pl.id, 'auction', { port }, null, true, sold.via === 'agent' ? `Your agent in ${P[port].name} bought the ${name.toLowerCase()} for ${sold.price} taels (+${Math.round(sold.price * AGENT_CUT)} commission). It waits for you there.` : `You won the ${name.toLowerCase()} for ${sold.price} taels`); }
-    results.push({ port, k: lot.k, name, price: sold.price, who: sold.via === 'self' ? sold.pid : null, agent: sold.via === 'agent', seller: lot.owner || null, contested: bidders.some(b => b.pid) });
+    settleLot(game, port, lot, sold, bidders, results);
   }
-  game.auctions = { m: game.month, list: results }; game.bids = []; game.taken = {};
+  const prev = game.auctions && game.auctions.m === game.month ? game.auctions.list : [];
+  game.auctions = { m: game.month, list: [...prev, ...results] }; game.bids = []; game.taken = {}; game.liveDone = [];
+}
+// papers that come with a piece: they can be as false as the piece itself
+const PAPERS = { receipt: "a dealer's receipt", temple: 'a temple inventory record', company: 'a Company certificate', imperial: 'a palace inventory seal' };
+function papersOf(it) {
+  const u = roll(it.id, 'pap'), k = roll(it.id, 'papk'), f = roll(it.id, 'papf');
+  if (it.fake) { if (u > .75) return null; return { kind: k < .35 ? 'imperial' : k < .7 ? 'company' : k < .85 ? 'temple' : 'receipt', forged: f < .85 }; }
+  if (u > .5) return null; return { kind: k < .1 ? 'imperial' : k < .35 ? 'company' : k < .65 ? 'temple' : 'receipt', forged: f < .12 };
+}
+// ---------- the live auction: the month's interesting lots are cried on the TV and bid for from the phones ----------
+const COLLECTORS = ['a Hong merchant', 'the Dutch factor', 'a Parsee collector', "a daimyo's steward", 'an Armenian jeweller', 'a Jesuit father', 'a salt merchant from Yangzhou', 'an English nabob'];
+const lotStep = lot => Math.max(50, r50(lot.claim * .05));
+// which lots to cry live: those in ports where a merchant was this month, or where someone has a bid, an agent or a consignment
+function startLive(game, present) {
+  const want = new Set(Object.values(present)); for (const b of game.bids || []) want.add(b.port);
+  for (const pl of game.players) { for (const it of pl.items || []) if (it.consign && !it.pawn && it.at) want.add(it.at); for (const p of Object.keys(pl.agents || {})) want.add(p); }
+  const lots = []; for (const port of want) for (const lot of lotsFor(game, port)) lots.push({ port, lot });
+  const score = x => (x.lot.owner ? 3 : 0) + (game.bids || []).filter(b => b.lot === x.lot.id).length * 2 + Object.values(present).filter(p => p === x.port).length;
+  lots.sort((a, b) => score(b) - score(a)); const pick = lots.slice(0, 5); if (!pick.length) return null;
+  const r = rng(0); r.setState(game.rngState);
+  const queue = pick.map(({ port, lot }) => { const n = r.int(1, 3), npcs = [];
+    for (let i = 0; i < n; i++) { const est = (r.chance(.75) ? itemValue(lot, port) : lot.claim * .9) * r.range(.55, 1); npcs.push({ name: r.pick(COLLECTORS), max: Math.round(est * .9 / 10) * 10 }); }
+    return { port, lot, npcs }; });
+  game.rngState = r.state();
+  return { queue, i: 0, price: queue[0].lot.reserve, lead: null, last: 0, phase: 'open', present, results: [] };
+}
+// can this merchant bid this much here? in person with cash, or through an agent's budget
+function liveCan(game, pid, amt) {
+  const L = game.live, q = L.queue[L.i], pl = plOf(game, pid); if (!pl || q.lot.owner === pid) return null;
+  if (L.present[pid] === q.port && pl.cash >= amt) return 'self';
+  const a = pl.agents && pl.agents[q.port]; if (a && a.budget >= Math.round(amt * (1 + AGENT_CUT))) return 'agent';
+  return null;
+}
+function liveBid(game, pid, amt, now) { const L = game.live, via = liveCan(game, pid, amt), next = L.lead ? L.price + lotStep(L.queue[L.i].lot) : L.price;
+  if (!via || amt < next || (L.lead && L.lead.pid === pid)) return false; L.price = amt; L.lead = { pid, via }; L.last = now; return true; }
+// the room bids by itself: sealed bids and agents act as proxies, collectors up to their limit
+function liveProxy(game, now) {
+  const L = game.live, q = L.queue[L.i], step = lotStep(q.lot), next = L.lead ? L.price + step : L.price, cands = [];
+  for (const b of (game.bids || []).filter(b => b.lot === q.lot.id)) if (b.max >= next && liveCan(game, b.pid, next)) cands.push({ pid: b.pid, via: liveCan(game, b.pid, next) });
+  for (const pl of game.players) { const a = pl.agents && pl.agents[q.port]; if (!a || pl.id === q.lot.owner || cands.some(c => c.pid === pl.id)) continue;
+    const j = judge(q.lot, 'agent' + q.port, .9); if (j.genuine && (j.lo + j.hi) / 2 * .85 >= next && a.budget >= next * (1 + AGENT_CUT)) cands.push({ pid: pl.id, via: 'agent' }); }
+  q.npcs.forEach((n, i) => { if (n.max >= next) cands.push({ pid: null, npc: i, via: 'npc' }); });
+  const others = cands.filter(c => !(L.lead && ((c.pid && c.pid === L.lead.pid) || (c.npc != null && c.npc === L.lead.npc))));
+  if (!others.length) return false; const c = others[Math.floor(Math.random() * others.length)];
+  L.price = next; L.lead = c; L.last = now; return true;
+}
+// the hammer falls on the current lot; true when the whole sale is over
+function liveHammer(game) {
+  const L = game.live, q = L.queue[L.i], { lot, port } = q;
+  let sold = null; if (L.lead && L.price >= lot.reserve) { sold = { ...L.lead, price: L.price };
+    if (sold.pid) { const pl = plOf(game, sold.pid); if (sold.via === 'self') pl.cash -= sold.price; else pl.agents[port].budget -= Math.round(sold.price * (1 + AGENT_CUT)); } }
+  const bidders = (game.bids || []).filter(b => b.lot === lot.id).map(b => ({ pid: b.pid, via: 'self' }));
+  for (const pid of Object.keys(L.present)) if (L.present[pid] === port && !bidders.some(b => b.pid === pid) && L.bidders && L.bidders[lot.id + pid]) bidders.push({ pid, via: 'self' });
+  const res = []; settleLot(game, port, lot, sold, bidders, res);
+  if (sold && !sold.pid) res.length = 0, res.push({ port, k: lot.k, name: CAT[lot.k].name, price: sold.price, who: null, agent: false, seller: lot.owner || null, contested: true, npc: q.npcs[sold.npc] && q.npcs[sold.npc].name });
+  L.results.push(...res.map(x => ({ ...x, live: true })));
+  game.liveDone = [...(game.liveDone || []), lot.id]; game.bids = (game.bids || []).filter(b => b.lot !== lot.id);
+  L.i++; if (L.i >= L.queue.length) { game.auctions = { m: game.month, list: L.results }; delete game.live; return true; }
+  L.price = L.queue[L.i].lot.reserve; L.lead = null; L.last = 0; L.phase = 'open'; return false;
 }
 // pawned items the owner never fetched are sold by the lender
 function expirePawns(game) { for (const pl of game.players) for (const it of (pl.items || []).slice()) if (it.pawn && game.month - it.pawn.m >= PAWN_MONTHS) { pl.items = pl.items.filter(i => i !== it); log(game, pl.id, 'curio', { at: it.at }, null, false, `${lender(it.at).name} sold your pawned ${CAT[it.k].name.toLowerCase()}`); } }
 const itemsWith = pl => (pl.items || []).filter(i => !i.at);
 const itemsWorth = pl => (pl.items || []).reduce((a, i) => a + (i.pawn ? Math.max(0, i.real - i.pawn.loan) : i.real), 0);
 
-const api = { ITEMS: IT, CAT, FAKE, ITEM_SPACE, THIEVES, BANKS, lender, APPRAISE_FEE, AUCTION_FEE, AGENT_FEE, AGENT_CUT, hash, roll, backroomFor, lotsFor, itemValue, judge, merchantOffer, jailed, buyItem, stealItem, sellItem, consign, withdraw, bid, hireAgent, recallAgent, collect, bankAppraise, pawnOffer, pawn, redeem, redeemCost, bribeCost, bribeOut, escape, resolveAuctions, itemsWith, itemsWorth, activeEvent, hitChance, foesOf, QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
+const api = { ITEMS: IT, CAT, FAKE, ITEM_SPACE, THIEVES, BANKS, lender, APPRAISE_FEE, AUCTION_FEE, AGENT_FEE, AGENT_CUT, hash, roll, backroomFor, lotsFor, itemValue, judge, merchantOffer, jailed, buyItem, stealItem, sellItem, consign, withdraw, bid, hireAgent, recallAgent, collect, bankAppraise, pawnOffer, pawn, redeem, redeemCost, bribeCost, bribeOut, escape, resolveAuctions, PAPERS, papersOf, startLive, liveCan, liveBid, liveProxy, liveHammer, lotStep, COLLECTORS, itemsWith, itemsWorth, activeEvent, hitChance, foesOf, QUAL, QBASE, startQual, qualPlace, qualRound, finishQual, JOBS, JOB, jobsFor, work, startMonth, battleRound, finishMonth, fleeChance, captainChoice, YARD, yard, repairCost, gunCost, payTavern, dealPrice, rng, GOODS, PORTS, SHIPS, CFG, G, P, S, newGame, buy, sell, buyGold, repair, buyGun, buyShip, payTribute, setSail, advance, travelMonths, canReach, cargoFree, cargoUsed, netWorth, factor, km };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TaipanEngine = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

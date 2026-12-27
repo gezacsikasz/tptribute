@@ -41,7 +41,7 @@ function applyOrder(game, pid, o, base, track) {
     if ((o.tavern || []).includes('deal') && sc.deal) E.payTavern(game, pid, sc.deal.price, sc.deal.card, { text: sc.deal.answer, kind: 'deal' });
   }
   const cu = o.cur;
-  if (cu && cu.appr && cu.appr.drinks) { E.payTavern(game, pid, cu.appr.drinks * DRINK_PRICE, null, null);
+  if (cu && cu.appr && (cu.appr.drinks || cu.appr.runs)) { E.payTavern(game, pid, cu.appr.drinks * DRINK_PRICE + (cu.appr.runs || 0) * RUNNER_FEE, null, null);
     const a = appraiserOf(pl.port), list = viewable(base || game, pl);
     for (const q of cu.appr.asked || []) { const v = list.find(x => x.it.id === q.id); if (!v) continue; const j = E.judge(v.it, 'appr' + pl.port, APPR_REL[q.n]);
       const own = (pl.items || []).find(i => i.id === q.id); if (own) own.known = { by: a.n, m: game.month, ...j };
@@ -97,6 +97,7 @@ function renderPhone() {
   const inGame = st.phase !== 'lobby' && st.game && me(st.game);
   if (!inGame) return renderPhoneLobby(head, body, foot);
   if (st.phase === 'qual') { body.dataset.lobby = ''; return renderQualPhone(head, body, foot); }
+  if (st.phase === 'play' && st.game.live) { body.dataset.lobby = ''; return renderLive(head, body, foot, st.game); }
   body.dataset.lobby = '';
   const g = st.game, pl = me(g);
   if (st.phase === 'end') {
@@ -288,56 +289,125 @@ function appraiserHtml(g, pl, pp, sent) {
   return `<div class="card folk${opener.cls}" style="border-color:var(--gold)"><div class="row">${portrait(a)}<div class="grow"><div class="nm">${esc(a.n)}</div><div class="small muted">the appraiser, ${esc(a.d)}</div></div></div>${inner}</div>`;
 }
 const sc0 = pl => ({ drink: drinkOf(pl.port) });
-function knownHtml(it) { // what you have been told about this piece
-  const k = it.known; const asked = (st.draft.cur.appr.asked || []).find(q => q.id === it.id);
-  const j = asked ? E.judge(it, 'appr' + me(st.game).port, APPR_REL[asked.n]) : k;
-  if (!j) return '<span class="small muted">not appraised</span>';
-  return `<span class="small" style="color:${j.genuine ? 'var(--green)' : 'var(--red)'}">${j.genuine ? 'genuine' : j.kind === 'seal' ? 'false mark' : j.kind === 'repaired' ? 'repaired' : 'a copy'}, ${fmt(j.lo)}–${fmt(j.hi)} taels${k && !asked ? ` (${esc(k.by)})` : ''}</span>`;
+// a story for every piece: where it is said to come from (said, not proven)
+const STORY = {
+  who: ['a Yangzhou salt merchant', 'a disgraced Hanlin scholar', 'the widow of a Company captain', 'a Manchu bannerman who lost at dice', 'a Portuguese bishop', 'a Siamese envoy', 'a temple that burned last winter', 'a pirate chief\'s favourite wife', 'a Dutch governor recalled in a hurry', 'a Bengal nawab\'s treasurer'],
+  how: ['sold off to pay debts', 'found in the hold of a wreck', 'given as a bribe and sold on', 'smuggled out during a flood', 'won at mahjong', 'pawned and never redeemed', 'carried out of a fire', 'bought at an estate sale'],
+  then: ['It has passed through three dealers since.', 'The last owner swore it brought him luck.', 'Nobody has looked at it closely for years.', 'There were two of them once. Nobody knows where the other went.', 'A collector in Canton offered a fortune for it and then vanished.', 'It came with a letter that has since been lost.']
+};
+function storyOf(it) { const r = E.rng(E.hash(it.id + '|story')); return `Said to come from ${r.pick(STORY.who)}, ${r.pick(STORY.how)}. ${r.pick(STORY.then)}`; }
+function paperChip(it) { const p = E.papersOf(it); if (!p) return `<span class="paper none">no papers</span>`;
+  return `<span class="paper"><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="14" height="16" fill="#f7efd6" stroke="#3b2a14"/><path d="M6 6h8M6 9h8M6 12h5" stroke="#3b2a14"/><circle cx="13" cy="15" r="3" fill="#9b2d20"/></svg>${esc(cap(E.PAPERS[p.kind]))}</span>`; }
+// the appraiser's word on the papers, as sharp as his eye is tonight
+function paperVerdict(it, rel) { const p = E.papersOf(it); if (!p) return ''; const right = E.roll(it.id, 'paperv', rel > .8 ? 1 : 0) < rel + .05, thinksForged = right ? p.forged : !p.forged;
+  return thinksForged ? ' "And these papers? Written last month, I would say."' : ' "The papers look right to me."'; }
+// the verdict you already have for a piece: your own appraisal this visit, a runner's, or one written earlier
+function verdictOf(it) { const asked = (st.draft.cur.appr.asked || []).find(q => q.id === it.id); if (asked) return E.judge(it, 'appr' + me(st.game).port, APPR_REL[asked.n]); return it.known || null; }
+function verdictChip(it) { const j = verdictOf(it); if (!j) return '';
+  return `<span class="verdict ${j.genuine ? 'ok' : 'bad'}">${j.genuine ? 'Genuine' : j.kind === 'seal' ? 'False mark' : j.kind === 'repaired' ? 'Repaired' : 'A copy'} · ${fmt(j.lo)}–${fmt(j.hi)}</span>`; }
+// one card per piece: picture, name, what it is said to be worth, papers; the story and the appraiser's words fold out
+function itemCard(it, { where, actions = '', note = '', runner = true, sent }) {
+  const asked = (st.draft.cur.appr.asked || []).find(q => q.id === it.id), pl = me(st.game), a = appraiserOf(pl.port);
+  const words = asked ? `<div class="say small">${esc(verdictText(pl.port, it, E.judge(it, 'appr' + pl.port, APPR_REL[asked.n]), asked.n))}${esc(paperVerdict(it, APPR_REL[asked.n]))}</div>` : '';
+  const canRun = runner && !asked && (st.draft.cur.appr.asked || []).length < APPR_MAX_ASK && !E.jailed(st.game, pl);
+  return `<div class="card item"><div class="irow">${itemArt(it, 76)}<div class="grow"><div class="iname">${esc(iname(it))}${it.cracked ? ' <span class="small" style="color:var(--red)">(damaged)</span>' : ''}</div>
+      <div class="small">said to be worth <b>${fmt(it.claim)}</b> taels${where ? ` · <span class="muted">${esc(where)}</span>` : ''}</div>
+      <div class="chips">${ICAT(it).size === 'cargo' ? `<span class="tag">hold · ${E.ITEM_SPACE} chests</span>` : '<span class="tag">pocket</span>'}${paperChip(it)}${verdictChip(it)}</div></div></div>
+    ${note}${words}
+    <details class="story"><summary>Story</summary><div class="small it">${esc(storyOf(it))}</div></details>
+    ${canRun ? `<button class="runner" data-run="${it.id}" ${sent ? 'disabled' : ''}>Send a runner to ${esc(a.n)} <span class="small">(${RUNNER_FEE} taels)</span></button>` : ''}
+    ${actions}</div>`;
 }
+const RUNNER_FEE = 17; // the runner buys the appraiser a cup and takes a coin for his legs
 function curiosHtml(g, pl, pp, sent) {
   const cu = st.draft.cur, here = pl.port, mine = (pl.items || []);
   const withMe = mine.filter(i => !i.pawn && (!i.at || (i.at === here && !i.consign)));
   const onAuction = mine.filter(i => i.at === here && i.consign && !i.pawn), away = mine.filter(i => i.at && i.at !== here);
-  const resPcts = [.6, .8, 1, 1.3];
-  let h = `<div class="it muted small">Dealers buy at once. The auction house sells to the best bid when the month ends, also while you are away. ${E.lender(here).bank ? 'The bank' : 'The money house'} at the shipyard appraises and lends on valuables.</div>`;
-  h += `<section><h2>Your valuables</h2>${withMe.length || onAuction.length ? '' : '<div class="small muted it">You own nothing of value yet. Look in the back room, or bid below.</div>'}`;
-  h += withMe.map(it => { const hot = it.hot > g.month && it.hotAt === here, sell = cu.sell.includes(it.id), res = cu.consign[it.id];
-    return `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}${it.cracked ? ' <span class="small" style="color:var(--red)">(damaged)</span>' : ''}</b><span class="small muted">said to be worth ${fmt(it.claim)}</span></div>
-      <div class="row small"><span class="grow">${sizeTag(it)} ${it.paid != null ? `paid ${fmt(it.paid)}` : ''}${it.at ? ' · your agent kept it for you' : ''}</span>${knownHtml(it)}</div>
-      ${hot ? '<div class="small" style="color:var(--red)">Stolen here: too hot to sell in this port for now.</div>' : ''}
-      <div class="choices" style="flex-direction:row;flex-wrap:wrap"><button data-isell="${it.id}" class="${sell ? 'on' : ''}" ${sent || res || hot ? 'disabled' : ''} style="flex:1">Sell to a dealer · ${fmt(E.merchantOffer(g, here, it))}</button>
-        <button data-icons="${it.id}" class="${res ? 'on' : ''}" ${sent || sell || hot ? 'disabled' : ''} style="flex:1">${res ? `Auction, reserve ${fmt(res)}` : 'Put up for auction'}</button></div></div>`; }).join('');
-  h += onAuction.map(it => `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}</b><span class="small">on auction here, reserve ${fmt(it.consign)}</span></div><div class="choices"><button data-iwd="${it.id}" class="${cu.withdraw.includes(it.id) ? 'on' : ''}" ${sent ? 'disabled' : ''}>${cu.withdraw.includes(it.id) ? 'Taking it back' : 'Take it back'}</button></div></div>`).join('');
-  if (away.length) h += `<div class="small muted">${away.map(it => `${esc(iname(it))}: ${it.pawn ? `pawned in ${esc(E.P[it.at].name)}` : it.consign ? `on auction in ${esc(E.P[it.at].name)}` : `held by your agent in ${esc(E.P[it.at].name)}`}`).join(' · ')}</div>`;
-  const coming = (pp.items || []).filter(i => !mine.some(m => m.id === i.id));
-  if (coming.length) h += `<div class="small" style="color:var(--green)">${coming.map(i => `${esc(iname(i))} comes aboard when you sail`).join(' · ')}</div>`;
-  h += `</section>`;
-  // back room
-  const back = E.backroomFor(g, here), eye = pl.eye || 0;
-  h += `<section><h2>The back room <span class="small muted it">no questions asked</span></h2>${back.length ? '' : '<div class="small muted it">Nothing left this month.</div>'}` + back.map(it => {
-    const buying = cu.buy.includes(it.id), st8 = cu.steal && cu.steal.id === it.id ? cu.steal.thief : null;
-    const hint = eye ? (E.roll(it.id, st.uid, 'eye') < .55 + eye * .12 ? !!it.fake : !it.fake) : null;
-    return `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}</b><span class="small muted">said to be worth ${fmt(it.claim)}</span></div><div class="row small"><span class="grow">${sizeTag(it)}</span>${knownHtml(it)}</div>
-      ${hint != null ? `<div class="small it" style="color:${hint ? 'var(--red)' : 'var(--green)'}">Your eye from prison: ${hint ? 'something about it feels wrong.' : 'it looks right to you.'}</div>` : ''}
-      <div class="choices"><button class="dark ${buying ? 'on' : ''}" data-ibuy="${it.id}" ${sent || st8 ? 'disabled' : ''}>${buying ? 'Buying' : 'Buy'} for ${fmt(it.ask)} taels</button>
-      <div class="small muted" style="margin-top:4px">Or have it stolen. If the thief is caught, you pay a fine and go to prison (up to 6 months).</div>
-      <div class="seg" style="grid-template-columns:1fr 1fr 1fr">${Object.entries(E.THIEVES).map(([k, t]) => { let c = t.cost(it); if (pl.thiefDeal && k !== 'boy') c = Math.round(c / 2);
-        return `<button data-isteal="${it.id}" data-thief="${k}" class="${st8 === k ? 'on' : ''}" ${sent || buying || (cu.steal && cu.steal.id !== it.id) ? 'disabled' : ''} style="font-size:13px">${esc(t.name.replace(/^an? /, ''))}<br>${fmt(c)} · ${Math.round(t.p * 100)}%</button>`; }).join('')}</div></div></div>`; }).join('') + `</section>`;
-  // auction lots
-  const lots = E.lotsFor(g, here).filter(l => l.owner !== st.uid);
-  h += `<section><h2>The auction house <span class="small muted it">sealed bids, the hammer falls at month's end</span></h2>` + lots.map(it => { const b = cu.bids[it.id], step = Math.max(50, Math.round(it.claim * .05 / 50) * 50);
-    return `<div class="card item"><div class="row"><b class="grow">${esc(iname(it))}</b><span class="small muted">said to be worth ${fmt(it.claim)}</span></div><div class="row small"><span class="grow">${sizeTag(it)} · ${it.owner ? 'consigned by a merchant' : 'from an estate'} · reserve ${fmt(it.reserve)}</span>${knownHtml(it)}</div>
-      <div class="row" style="margin-top:6px"><button data-ibid="${it.id}" data-step="${-step}" ${sent || !b ? 'disabled' : ''}>−</button><div class="grow" style="text-align:center">${b ? `Your highest bid: <b>${fmt(b)}</b>` : '<span class="muted">No bid</span>'}</div><button class="dark" data-ibid="${it.id}" data-step="${step}" ${sent ? 'disabled' : ''}>${b ? '+' : 'Bid'}</button></div></div>`; }).join('') +
-    `<div class="small muted it">You pay only just above the next best bid, never more than your highest. Other buyers are shown on the TV only by an animal seal; an agent's purchase stays anonymous.</div></section>`;
+  const tabs = [['mine', `Yours (${withMe.length + onAuction.length})`], ['back', 'Back room'], ['lots', 'Auction']];
+  const tab = st.curTab || (withMe.length ? 'mine' : 'back');
+  let h = `<div class="seg ctabs" style="grid-template-columns:repeat(3,1fr)">${tabs.map(([k, n]) => `<button data-ctab="${k}" class="${tab === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  if (tab === 'mine') {
+    if (!withMe.length && !onAuction.length) h += '<div class="small muted it">You own nothing of value yet. Look in the back room, or bid at the auction.</div>';
+    h += withMe.map(it => { const hot = it.hot > g.month && it.hotAt === here, sell = cu.sell.includes(it.id), res = cu.consign[it.id];
+      return itemCard(it, { where: it.at ? 'kept for you by your agent' : it.paid != null ? `paid ${fmt(it.paid)}` : '', sent, note: hot ? '<div class="small" style="color:var(--red)">Stolen here: too hot to sell in this port for now.</div>' : '',
+        actions: `<div class="choices" style="flex-direction:row;flex-wrap:wrap"><button data-isell="${it.id}" class="${sell ? 'on' : ''}" ${sent || res || hot ? 'disabled' : ''} style="flex:1">Sell to a dealer · ${fmt(E.merchantOffer(g, here, it))}</button>
+          <button data-icons="${it.id}" class="${res ? 'on' : ''}" ${sent || sell || hot ? 'disabled' : ''} style="flex:1">${res ? `Auction, reserve ${fmt(res)}` : 'Put up for auction'}</button></div>` }); }).join('');
+    h += onAuction.map(it => itemCard(it, { where: `on auction here, reserve ${fmt(it.consign)}`, sent, runner: false, actions: `<div class="choices"><button data-iwd="${it.id}" class="${cu.withdraw.includes(it.id) ? 'on' : ''}" ${sent ? 'disabled' : ''}>${cu.withdraw.includes(it.id) ? 'Taking it back' : 'Take it back'}</button></div>` })).join('');
+    const coming = (pp.items || []).filter(i => !mine.some(m => m.id === i.id));
+    if (coming.length) h += `<div class="small" style="color:var(--green)">${coming.map(i => `${esc(iname(i))} comes aboard when you sail`).join(' · ')}</div>`;
+    if (away.length) h += `<div class="small muted" style="margin-top:6px">${away.map(it => `${esc(iname(it))}: ${it.pawn ? `pawned in ${esc(E.P[it.at].name)}` : it.consign ? `on auction in ${esc(E.P[it.at].name)}` : `held by your agent in ${esc(E.P[it.at].name)}`}`).join(' · ')}</div>`;
+  } else if (tab === 'back') {
+    const back = E.backroomFor(g, here), eye = pl.eye || 0;
+    h += `<div class="small muted it">No questions asked. Cheap, but many pieces here are not what they claim. Or have one stolen: if the thief is caught, you pay a fine and go to prison (up to 6 months).</div>` + (back.length ? '' : '<div class="small muted it">Nothing left this month.</div>') + back.map(it => {
+      const buying = cu.buy.includes(it.id), st8 = cu.steal && cu.steal.id === it.id ? cu.steal.thief : null;
+      const hint = eye ? (E.roll(it.id, st.uid, 'eye') < .55 + eye * .12 ? !!it.fake : !it.fake) : null;
+      return itemCard(it, { sent, note: hint != null ? `<div class="small it" style="color:${hint ? 'var(--red)' : 'var(--green)'}">Your eye: ${hint ? 'something about it feels wrong.' : 'it looks right to you.'}</div>` : '',
+        actions: `<div class="choices"><button class="dark ${buying ? 'on' : ''}" data-ibuy="${it.id}" ${sent || st8 ? 'disabled' : ''}>${buying ? 'Buying' : 'Buy'} for ${fmt(it.ask)} taels</button>
+        <div class="seg" style="grid-template-columns:1fr 1fr 1fr">${Object.entries(E.THIEVES).map(([k, t]) => { let c = t.cost(it); if (pl.thiefDeal && k !== 'boy') c = Math.round(c / 2);
+          return `<button data-isteal="${it.id}" data-thief="${k}" class="${st8 === k ? 'on' : ''}" ${sent || buying || (cu.steal && cu.steal.id !== it.id) ? 'disabled' : ''} style="font-size:13px">Steal: ${esc(t.name.replace(/^an? /, ''))}<br>${fmt(c)} · ${Math.round(t.p * 100)}%</button>`; }).join('')}</div></div>` }); }).join('');
+  } else {
+    const lots = E.lotsFor(g, here).filter(l => l.owner !== st.uid);
+    h += `<div class="small muted it">These pieces are cried on the TV when the fleet sails. Bid live from your phone then, or leave a highest bid here and the auctioneer bids for you.</div>` + lots.map(it => { const b = cu.bids[it.id], step = E.lotStep(it);
+      return itemCard(it, { sent, where: `${it.owner ? 'consigned by a merchant' : 'from an estate'} · opens at ${fmt(it.reserve)}`,
+        actions: `<div class="row" style="margin-top:6px"><button data-ibid="${it.id}" data-step="${-step}" ${sent || !b ? 'disabled' : ''}>−</button><div class="grow" style="text-align:center">${b ? `Highest bid: <b>${fmt(b)}</b>` : '<span class="muted">No bid left</span>'}</div><button class="dark" data-ibid="${it.id}" data-step="${step}" ${sent ? 'disabled' : ''}>${b ? '+' : 'Leave a bid'}</button></div>` }); }).join('');
+  }
   return h;
 }
+// ---------- the live auction ----------
+function liveLeadName(L, q) { const l = L.lead; if (!l) return null; if (l.via === 'npc') return cap(q.npcs[l.npc].name); if (l.via === 'agent') return 'an agent'; return pname(l.pid); }
+function liveClock(L, now) { if (!L.lead) return { t: Math.max(0, LIVE_OPEN - (now - L.last)), say: 'Who will open?' }; const idle = now - L.last; return { t: Math.max(0, LIVE_SOLD - idle), say: idle > LIVE_TWICE ? 'Going twice…' : idle > LIVE_ONCE ? 'Going once…' : '' }; }
+const LIVE_ONCE = 3500, LIVE_TWICE = 5500, LIVE_SOLD = 7500, LIVE_OPEN = 9000, LIVE_PAUSE = 2600;
+function renderLive(head, body, foot, g) {
+  const L = g.live, q = L.queue[L.i], it = q.lot, a = appraiserOf(q.port), step = E.lotStep(it), next = L.lead ? L.price + step : L.price;
+  const can = E.liveCan(g, st.uid, next), mineLead = L.lead && L.lead.pid === st.uid, myBid = (g.bids || []).find(b => b.lot === it.id && b.pid === st.uid);
+  head.innerHTML = `<div class="small muted sc">Auction in ${esc(E.P[q.port].name)} · lot ${L.i + 1} of ${L.queue.length}</div><h1>${esc(iname(it))}</h1>`;
+  put(body, `<div class="livebox">${itemArt(it, 140)}<div class="small">said to be worth <b>${fmt(it.claim)}</b> · ${paperChip(it)}</div>${verdictChip(it)}
+    <div class="liveprice">${fmt(L.lead ? L.price : it.reserve)} <span class="small">taels</span></div><div class="small">${L.lead ? `${mineLead ? '<b style="color:var(--green)">You lead</b>' : `Highest: ${esc(liveLeadName(L, q))}`}` : `Opens at ${fmt(it.reserve)}`}</div>
+    <div class="livesay" id="livesay"></div>${myBid ? `<div class="small muted it">Your left bid: up to ${fmt(myBid.max)}. The auctioneer bids for you.</div>` : ''}
+    <div class="small muted it">${esc(a.n)} is crying the lot.</div></div>`);
+  put(foot, L.phase === 'sold' ? `<div class="small muted it" style="text-align:center">Next lot coming up…</div>` : can && !mineLead ? `<button class="main" id="liveBid">Bid ${fmt(next)}${can === 'agent' ? ' (through your agent)' : ''}</button>` : `<div class="small muted it" style="text-align:center">${mineLead ? 'Hold your nerve…' : L.present[st.uid] === q.port || ((me(g).agents || {})[q.port]) ? 'Not enough money for the next bid.' : `Only merchants in ${esc(E.P[q.port].name)}, or with an agent there, can bid. Watch the TV.`}</div>`);
+  if ($('liveBid')) $('liveBid').onclick = () => { writeMine({ liveBid: { lot: it.id, amt: next, n: Date.now() } }); $('liveBid').disabled = true; $('liveBid').textContent = 'Bid sent…'; };
+  liveTick();
+}
+// the countdown and "going once" text tick without a full render
+function liveTick() { const g = st.game, L = g && g.live; if (!L) return; const el = $('livesay'), tv = $('liveTv'); const now = Date.now(), c = liveClock(L, now + (st.clockSkew || 0));
+  const txt = L.phase === 'sold' ? (L.lead ? 'SOLD!' : 'No sale') : c.say; for (const e of [el, tv && tv.querySelector('.livesay')]) if (e && e.textContent !== txt) e.textContent = txt;
+  clearTimeout(liveTick.t); liveTick.t = setTimeout(liveTick, 250); }
+function renderLiveTv(g) {
+  const L = g && g.live; let el = $('liveTv'); $('tv').classList.toggle('live', !!L); if (!L) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'liveTv'; $('mapwrap').appendChild(el); }
+  const q = L.queue[L.i], it = q.lot, a = appraiserOf(q.port), leadSeal = L.lead && L.lead.via === 'self' ? seal((st.players[L.lead.pid] || {}).animal) : L.lead ? '<span class="seal" style="background:#8a7a5c">?</span>' : '';
+  put(el, `<div class="lt-head"><div class="sc small">The auction house of ${esc(E.P[q.port].name)} · lot ${L.i + 1} of ${L.queue.length}</div></div>
+    <div class="lt-body">${itemArt(it, 220)}<div class="grow"><h2>${esc(iname(it))}</h2><div>said to be worth <b>${fmt(it.claim)}</b> taels · ${paperChip(it)}</div><div class="it small" style="margin-top:6px">${esc(storyOf(it))}</div>
+      <div class="lt-price">${fmt(L.lead ? L.price : it.reserve)} <span style="font-size:.4em">taels</span></div><div class="lt-lead">${L.lead ? `${leadSeal} ${esc(liveLeadName(L, q))}` : `Opening at ${fmt(it.reserve)}. Who will start?`}</div>
+      <div class="livesay"></div></div><div class="lt-auct">${portrait(a, 96)}<div class="small">${esc(a.n)}</div>${L.phase === 'sold' ? `<div class="stamp">${L.lead ? 'Sold' : 'No sale'}</div>` : ''}</div></div>`);
+  liveTick();
+}
+// the host runs the sale: takes bids from the phones, lets the room bid, and brings the hammer down
+function hostLive(force) {
+  const g = st.game, L = g && g.live; if (!L) return; if (st.busy) return liveLater(300); const now = Date.now();
+  const next = clone(g), N = next.live; let changed = false;
+  if (force) { while (next.live) E.liveHammer(next); return commitLive(next); }
+  if (N.phase === 'sold') { if (now - N.soldAt < LIVE_PAUSE) return liveLater(LIVE_PAUSE - (now - N.soldAt)); const done = E.liveHammer(next); if (!done) next.live.last = now; return commitLive(next); }
+  st.liveSeen = st.liveSeen || {};
+  for (const [pid, d] of Object.entries(st.players)) { const b = d && d.liveBid; if (!b || st.liveSeen[pid] === b.n) continue; st.liveSeen[pid] = b.n;
+    if (b.lot === N.queue[N.i].lot.id && E.liveBid(next, pid, b.amt, now)) { N.bidders = N.bidders || {}; N.bidders[b.lot + pid] = 1; changed = true; } }
+  if (!N.last) { N.last = now; changed = true; }
+  const idle = now - N.last;
+  if (!changed && idle > 1600 + Math.random() * 1400 && E.liveProxy(next, now)) changed = true;
+  if (!changed && ((N.lead && idle > LIVE_SOLD) || (!N.lead && idle > LIVE_OPEN))) { N.phase = 'sold'; N.soldAt = now; changed = true; }
+  if (changed) return commitLive(next);
+  liveLater(300);
+}
+function liveLater(ms) { clearTimeout(hostLive.t); hostLive.t = setTimeout(() => hostLive(false), Math.max(150, ms)); }
+function commitLive(next) { if (!next.live) return hostAdvance(next, next.liveJobs || []); st.busy = true; writeGame('play', next).then(() => { st.busy = false; render(); liveLater(250); }); }
 function bankHtml(g, pl, pp, sent) {
   const L = E.lender(pl.port), cu = st.draft.cur, here = pl.port, mine = pl.items || [];
   const mineHere = mine.filter(i => !i.pawn && (!i.at || (i.at === here && !i.consign))), pawned = mine.filter(i => i.pawn && i.at === here);
   if (!mineHere.length && !pawned.length) return `<div class="card"><h2>${esc(L.name)}</h2><div class="small muted it">${L.bank ? 'Appraises valuables with the best eyes in the East and lends 30% of their value at 5% a year. Never on fakes.' : `Appraises valuables (not always correctly) and lends 20% of their value at 15% a year.`} Bring something of value.</div></div>`;
   return `<div class="card"><h2>${esc(L.name)}</h2><div class="small muted it">${L.bank ? 'The best appraisers in the East. Lends 30% of the value at 5% a year, never on fakes.' : 'Lends 20% of the value at 15% a year. Their appraisers are good, not perfect.'} Appraisal ${E.APPRAISE_FEE} taels. Unredeemed pledges are sold after two years.</div>
     ${mineHere.map(it => { const ap = cu.bank.appraise.includes(it.id), pw = cu.bank.pawn.includes(it.id), offer = E.pawnOffer(g, here, it);
-      return `<div class="row" style="margin-top:8px;align-items:flex-start"><span class="grow">${esc(iname(it))}<br>${knownHtml(it)}</span><span style="display:flex;flex-direction:column;gap:4px"><button data-bapp="${it.id}" class="${ap ? 'on' : ''}" ${sent || (it.known && it.known.m === g.month) ? 'disabled' : ''} style="min-height:36px;font-size:14px">Appraise · ${E.APPRAISE_FEE}</button>
+      return `<div class="row" style="margin-top:8px;align-items:flex-start"><span class="grow">${esc(iname(it))}<br>${verdictChip(it) || '<span class="small muted">not appraised</span>'}</span><span style="display:flex;flex-direction:column;gap:4px"><button data-bapp="${it.id}" class="${ap ? 'on' : ''}" ${sent || (it.known && it.known.m === g.month) ? 'disabled' : ''} style="min-height:36px;font-size:14px">Appraise · ${E.APPRAISE_FEE}</button>
         <button data-bpawn="${it.id}" class="${pw ? 'on' : ''}" ${sent || !offer || cu.sell.includes(it.id) || cu.consign[it.id] ? 'disabled' : ''} style="min-height:36px;font-size:14px">${offer ? `Pawn · ${fmt(offer)}` : 'They won\'t lend on it'}</button></span></div>`; }).join('')}
     ${pawned.map(it => `<div class="row" style="margin-top:8px"><span class="grow">${esc(iname(it))} <span class="small muted">pawned for ${fmt(it.pawn.loan)}</span></span><button data-bred="${it.id}" class="${cu.bank.redeem.includes(it.id) ? 'on' : ''}" ${sent ? 'disabled' : ''} style="min-height:36px;font-size:14px">Redeem · ${fmt(E.redeemCost(g, it))}</button></div>`).join('')}</div>`;
 }
@@ -685,6 +755,8 @@ $('ph-body').addEventListener('click', e => {
   else if (b.dataset.talk) { d.talk = d.talk || {}; const t = d.talk[b.dataset.talk] = d.talk[b.dataset.talk] || {};
     if (b.dataset.leave) t.left = true; else if (b.dataset.topic) { t.topic = b.dataset.topic; t.beers = 1; } else if (b.dataset.more) t.beers = Math.min(MAX_DRINKS, (t.beers || 0) + 1); else if (b.dataset.done) t.done = true; }
   else if (b.dataset.buyinfo) { if (!d.tavern.includes(b.dataset.buyinfo)) d.tavern.push(b.dataset.buyinfo); }
+  else if (b.dataset.ctab) st.curTab = b.dataset.ctab;
+  else if (b.dataset.run) { const ap = d.cur.appr; if (ap.asked.length < APPR_MAX_ASK && !ap.asked.some(q => q.id === b.dataset.run)) { const before = { ...ap, asked: [...ap.asked] }; ap.runs = (ap.runs || 0) + 1; ap.asked.push({ id: b.dataset.run, n: Math.max(ap.drinks, 1) }); if (preview().pl.cash < 0) { d.cur.appr = before; toast('Not enough cash.'); } } }
   else if (b.dataset.appr) { const ap = d.cur.appr; if (b.dataset.appr === 'drink') ap.drinks = Math.min(MAX_DRINKS, ap.drinks + 1); else if (ap.drinks && ap.asked.length < APPR_MAX_ASK && !ap.asked.some(q => q.id === b.dataset.id)) ap.asked.push({ id: b.dataset.id, n: ap.drinks }); }
   else if (b.dataset.agent) { const add = +b.dataset.agent; if (!add) d.cur.agent = 0; else { const before = preview().pl.cash; d.cur.agent += add; if (preview().pl.cash === before) { d.cur.agent -= add; toast('Not enough cash.'); } } }
   else if ('recall' in b.dataset) { d.cur.recall = !d.cur.recall; if (d.cur.recall) d.cur.agent = 0; }
@@ -782,6 +854,7 @@ function renderTv() {
   if (st.phase === 'qual' && g && g.qual) { $('tv').classList.remove('sailing'); return renderQualTv(); }
   $('mapbox').style.transform = '';
   if (playing && !st.anim) maybeAnimate(g);
+  renderLiveTv(playing ? g : null);
   { let d = $('mapDate'); if (!d) { d = document.createElement('div'); d.id = 'mapDate'; $('mapbox').appendChild(d); }
     const m = playing ? (st.anim && st.anim.month != null ? st.anim.month : g.month) : null, t = m == null ? '' : monthName(m);
     d.hidden = !t; if (d.textContent !== t) d.textContent = t; }
@@ -1074,6 +1147,7 @@ function hostStep(force) {
   if (st.phase !== 'play') return;
   const g = st.game;
   if (g.battles && g.battles.length) return hostBattle(force);
+  if (g.live) return hostLive(force);
   if (st.anim) return;
   const inPort = g.players.filter(p => !p.dest);
   const ready = p => { const d = st.players[p.id]; return d && d.ready && d.order && d.order.month === mkey(g); };
@@ -1084,9 +1158,18 @@ function hostStep(force) {
   const next = clone(g);
   for (const p of inPort) { const d = st.players[p.id]; if (ready(p)) applyOrder(next, p.id, d.order, g); }
   for (const p of next.players) { const d = st.players[p.id]; if (p.dest && d && d.hunt && d.hunt.month === mkey(g)) p.hunt = !!d.hunt.on; } // changed at sea
+  const jobPids = inPort.filter(ready).map(p => p.id);
+  if (!next.winner) { const present = Object.fromEntries(inPort.map(p => [p.id, p.port])), L = E.startLive(next, present);
+    if (L) { next.live = { ...L, last: 0 }; next.liveJobs = jobPids; return writeGame('play', next).then(() => { st.busy = false; render(); liveLater(800); }); } }
+  hostAdvance(next, jobPids);
+}
+// the month begins: battles at sea, work in port
+function hostAdvance(next, jobPids) {
+  st.busy = true; delete next.liveJobs;
   if (next.winner) E.advance(next, E.captainChoice);
   else { E.startMonth(next);
-    for (const p of inPort) { const d = st.players[p.id], o = d && d.order; if (ready(p) && o.dest === 'stay' && o.job && !E.jailed(next, next.players.find(x => x.id === p.id)) && E.jobsFor(g, p.id).some(j => j.id === o.job.id)) E.work(next, p.id, o.job.id, o.job.opt); } if (next.battles.length) next.battles.forEach(b => { b.askedAt = Date.now(); }); else E.finishMonth(next); }
+    for (const pid of jobPids) { const d = st.players[pid], o = d && d.order; if (o && o.dest === 'stay' && o.job && !E.jailed(next, next.players.find(x => x.id === pid)) && E.jobsFor(next, pid).some(j => j.id === o.job.id)) E.work(next, pid, o.job.id, o.job.opt); }
+    if (next.battles.length) next.battles.forEach(b => { b.askedAt = Date.now(); }); else E.finishMonth(next); }
   const phase = next.winner ? 'end' : 'play';
   writeGame(phase, next).then(() => { st.busy = false; render(); hostStep(false); });
 }
