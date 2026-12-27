@@ -1224,151 +1224,70 @@ async function boot() {
     presence(); render();
   });
 }
-// ===== How to play: a guided tour of the game, on the TV (with the sea chart) and on the phone (as cards) =====
-// Shown only on the device that opened it; nothing is written to the shared game.
-
-// ---------- one round, end to end, as a wheel you can stop and step through ----------
-const WHEEL = [
-  { n: 'Tavern', short: 'Gossip, tips and an appraiser', more: 'Buy strangers a drink for prices, pirate waters and coming shortages; one to three drinks make them truthful, more and they ramble. The keeper sells an introduction (an insider deal). The appraiser judges valuables and can be hired as your agent.' },
-  { n: 'Market', short: 'Buy cheap, sell dear', more: 'Eleven goods, prices drift every month. Market news shows shortages and gluts that are happening now. Insider deals halve the price of one good in one port. Purchases only happen when you sail, so you can change your mind.' },
-  { n: 'Curios', short: 'Back room and auction house', more: 'Buy valuables cheaply in the back room (many are fakes) or have one stolen. Send a runner for the appraiser\'s verdict. Sell to a dealer at once, put a piece up for auction, or leave a bid on a lot to take part in the live auction.' },
-  { n: 'Shipyard', short: 'Repairs, guns, ships, bank', more: 'Repair the hull and buy guns in every port. In Canton: bigger ships, Li Yuen\'s protection and gold for the vault. Banks (Canton, Batavia) and money houses appraise valuables for 50 taels and lend on them.' },
-  { n: 'Departure', short: 'Sail, or stay and work', more: 'Choose the next port, or stay a month and take a job (safe, some risk, high risk). Choose what your captain does in battle if you don\'t answer, and whether to hunt for prizes on the way. Your lantern turns green.' },
-  { n: 'Auction', short: 'The hammer falls', more: 'When everyone is ready, the lots someone has bid on are cried on the TV. Bid live from your phone if you are in that port or have an agent there. Other pieces are sold quietly to collectors.' },
-  { n: 'At sea', short: 'Pirates, storms, prizes', more: 'Battles are fought at the same time on every phone: pick a target ship, stop the needle in the gold for a good shot, or flee. Storms damage hulls and valuables in the hold.' },
-  { n: 'Arrival', short: 'A new port, new prices', more: 'Prices have moved. Rumours come true, or don\'t. What your agents bought waits for you where they are. Prisoners count the days. Then the round starts again in the tavern.' }
+// ---------- How to play: an hourglass you step through ----------
+// Left: the hourglass, one band of sand per step of a round. Right: a small animated scene above, the words below.
+// Nothing plays by itself; when a whole round has run through, the hourglass turns over.
+const HOW_INTRO = { n: 'Before you start', title: 'Taipan!', sub: 'South China Sea · 1760',
+  text: () => `Up to six merchant houses race to become <b>tai-pan</b>. The first to fill the vault in Canton with <b>${E.CFG.goalKg} kg of gold</b> wins. Everyone starts with nothing: a few nights of work in Canton earn your first junk and cash. Then every month goes round the hourglass.`,
+  scene: () => `<div class="hs-seals">${ANIMALS.map((a, i) => `<span class="seal" style="background:${a[3]};animation-delay:${i * .25}s">${a[1]}</span>`).join('')}</div><div class="hs-vault"><i></i></div><div class="small muted it">${E.CFG.goalKg} kg of gold in the vault in Canton</div>` };
+const HOW = [
+  { n: 'Tavern', title: 'The tavern', sub: 'Ears are cheap. Mouths cost a drink.', port: 1,
+    text: () => `Buy a stranger a drink for prices, pirate waters and coming shortages. One to three drinks make them truthful; more and they ramble. The keeper sells an <b>introduction</b> (an insider deal), and the <b>appraiser</b> judges valuables and can bid for you as your agent.`,
+    scene: () => `<div class="row" style="gap:14px;align-items:center;justify-content:center">${signboard(TAVERNS.macao[2], TAVERNS.macao[0])}<div class="talking hs-talk">${portrait(FOLK[0], 84)}<div class="say small">${'"Pepper fetches 52 taels in Nagasaki. Another glass?"'.split(' ').map((w, i) => `<span class="w" style="--i:${i}">${esc(w)} </span>`).join('')}</div></div></div>` },
+  { n: 'Market', title: 'The market', sub: 'Buy cheap, sell dear', port: 1,
+    text: () => `Eleven goods, and every port has its own prices. They drift each month, and shortages or gluts send them flying. Nothing is final until you sail, so you can change your mind. An insider deal halves the price of one good in one port.`,
+    scene: () => `<div class="hs-market">${[['Tea', 14, 'down'], ['Pepper', 30, 'up'], ['Silk', 160, 'up'], ['Opium', 520, 'down']].map(([n, p, d], i) => `<div class="hs-good" style="animation-delay:${i * .3}s"><span>${n}</span><b>${p}</b><i class="${d}">${d === 'up' ? '▲' : '▼'}</i></div>`).join('')}</div>` },
+  { n: 'Curios', title: 'Curios & auction', sub: 'Treasures, and many fakes', port: 1,
+    text: () => `Buy valuables cheaply in the back room, or have one stolen and risk prison. Many are fakes, and papers can be forged too. Send a <b>runner</b> to the appraiser, sell to a dealer at once, or <b>leave a bid</b> on an auction lot to take part when it is cried on the TV.`,
+    scene: () => `<div class="hs-curios">${['dragonvase', 'katana', 'jadedisc'].map((k, i) => `<div class="hs-item" style="animation-delay:${i * .4}s">${itemArt({ k }, 78)}<span class="verdict ${i === 1 ? 'bad' : 'ok'}" style="animation-delay:${1.4 + i * .5}s">${i === 1 ? 'A copy' : 'Genuine'}</span></div>`).join('')}</div>` },
+  { n: 'Shipyard', title: 'Shipyard, bank & vault', sub: 'Grow your house', port: 1,
+    text: () => `Repair the hull and buy guns in any port. In Canton you can trade up to a lorcha, a brig or an East Indiaman, buy Li Yuen's protection and put gold in the vault. Banks and money houses appraise valuables and lend on them.`,
+    scene: () => `<div class="hs-ships">${E.SHIPS.map((s, i) => `<span style="animation-delay:${i * .5}s">${JUNK('#efe0b8')}<br>${esc(s.name)}<br><b>${s.cargo}</b> chests</span>`).join('')}</div><div class="hs-vault"><i></i></div>` },
+  { n: 'Departure', title: 'Departure', sub: 'Sail, or stay and work', port: 1,
+    text: () => `Choose the next port, or stay a month and take a job: safe, some risk or high risk. Choose what your captain does if you don't answer in battle, and whether to hunt for prizes. Your lantern on the TV turns green; when all are green, someone presses <b>To new adventures!</b>`,
+    scene: () => `<div class="hs-lanterns">${[0, 1, 2, 3].map(i => `<span style="--d:${i * .7}s">${lantern(false, true)}</span>`).join('')}</div>` },
+  { n: 'Auction', title: 'The live auction', sub: 'Going once, going twice…',
+    text: () => `Lots that someone has bid on are cried on the TV. Bid live from your phone if you are in that port, or through an agent from anywhere. Collectors bid against you. Pieces nobody bid on are sold quietly.`,
+    scene: () => `<div class="hs-auction">${itemArt({ k: 'clock' }, 96)}<div class="hs-prices"><b style="--d:0s">1,200</b><b style="--d:1.2s">1,350</b><b style="--d:2.4s">1,500</b><span class="stamp" style="--d:3.6s">Sold</span></div></div>` },
+  { n: 'At sea', title: 'At sea', sub: 'Pirates, storms and prizes',
+    text: () => `Everyone's battles are fought at the same time, on their own phones. Tap the ship to fire at and stop the needle in the gold for a good shot, or flee. Sunk ships pay booty. Storms batter hulls and can crack valuables in the hold.`,
+    scene: () => `<div class="hs-sea"><span class="hs-me">${JUNK('#efe0b8')}</span>${[0, 1, 2].map(i => `<span class="hs-foe" style="--d:${i * .5}s">${JUNK('#1f1a14')}</span>`).join('')}<div class="meter"><div class="zone"></div><div class="hs-needle"></div></div></div>` },
+  { n: 'Arrival', title: 'Arrival', sub: 'A new port, new prices',
+    text: () => `The fleet arrives. Prices have moved; rumours come true, or don't. What your agents bought waits where they are, and the date on the map moves on. Then the round begins again in the tavern, until someone has ${E.CFG.goalKg} kg of gold in the vault.`,
+    scene: () => `<div class="hs-arrive"><span class="hs-ship">${JUNK('#efe0b8')}</span><span class="hs-port">${esc(E.P.batavia.name)}</span><div class="hs-market small">${[['Nutmeg', '▲'], ['Tea', '▼'], ['Silk', '▲']].map(([n, a]) => `<div class="hs-good"><span>${n}</span><i class="${a === '▲' ? 'up' : 'down'}">${a}</i></div>`).join('')}</div></div>` }
 ];
-function wheelHtml(a = 0, more = false) {
-  const n = WHEEL.length, R = 96, r = 46, seg = (i) => { const a0 = (i / n - .25) * 2 * Math.PI + .02, a1 = ((i + 1) / n - .25) * 2 * Math.PI - .02, p = (rr, t) => `${100 + rr * Math.cos(t)} ${100 + rr * Math.sin(t)}`;
-    return `M${p(r, a0)} L${p(R, a0)} A${R} ${R} 0 0 1 ${p(R, a1)} L${p(r, a1)} A${r} ${r} 0 0 0 ${p(r, a0)}Z`; };
-  const lab = i => { const t = ((i + .5) / n - .25) * 2 * Math.PI; return [100 + 71 * Math.cos(t), 100 + 71 * Math.sin(t)]; };
-  const w = WHEEL[a], port = a <= 4;
-  return `<div class="wheel" data-a="${a}"><svg viewBox="0 0 200 200" class="wsvg" role="img" aria-label="One round of the game">
-    ${WHEEL.map((s, i) => { const [x, y] = lab(i); return `<g data-wseg="${i}" class="wseg ${i === a ? 'on' : ''} ${i <= 4 ? 'port' : 'sea'}"><path d="${seg(i)}"/><text x="${x}" y="${y + 3}" text-anchor="middle">${esc(s.n)}</text></g>`; }).join('')}
-    <text x="100" y="94" text-anchor="middle" class="wc1">${port ? 'In port' : 'The fleet sails'}</text><text x="100" y="110" text-anchor="middle" class="wc2">${port ? 'on your phone' : 'on the TV'}</text></svg>
-    <div class="wdetail"><div class="row"><button data-wstep="-1" aria-label="Previous step">‹</button><div class="grow"><b>${a + 1}. ${esc(w.n)}</b> · ${esc(w.short)}</div><button data-wstep="1" aria-label="Next step">›</button></div>
-    ${more ? `<p class="small">${esc(w.more)}</p>` : `<button class="wmore" data-wmore>More about this step</button>`}</div></div>`;
+function hourglassSvg(i, flip) { // i: -1 before the round, 0–7 the step that runs, 8 the round is over
+  const n = HOW.length, H = 110 / n, sand = ['#e2c68a', '#d7b773', '#e9d19b', '#cfae68'];
+  const from = Math.max(i, 0), top = HOW.map((s, k) => k < from || i >= n ? '' : `<rect x="0" y="${140 - (k - from + 1) * H}" width="120" height="${H + .5}" fill="${k === i ? '#c08a2a' : sand[k % 4]}" class="${k === i ? 'cur' : ''}"/>`).join('');
+  const done = Math.max(0, Math.min(i, n)), bottom = Array.from({ length: done }, (_, k) => `<rect x="0" y="${280 - (k + 1) * H}" width="120" height="${H}" fill="${sand[k % 4]}"/>`).join('');
+  return `<svg class="hglass ${flip ? 'flip' : ''}" viewBox="0 0 120 300" aria-hidden="true"><defs><clipPath id="hgTop"><path d="M14 22 H106 Q104 90 64 144 H56 Q16 90 14 22Z"/></clipPath><clipPath id="hgBot"><path d="M56 156 H64 Q104 210 106 278 H14 Q16 210 56 156Z"/></clipPath></defs>
+    <g clip-path="url(#hgTop)">${top}</g><g clip-path="url(#hgBot)">${bottom}</g>${i >= 0 && i < n ? '<line x1="60" y1="140" x2="60" y2="276" class="stream"/>' : ''}
+    <path d="M14 22 H106 Q104 90 64 144 V156 Q104 210 106 278 H14 Q16 210 56 156 V144 Q16 90 14 22Z" fill="none" stroke="#3b2a14" stroke-width="2.5"/>
+    <rect x="4" y="8" width="112" height="14" rx="3" fill="#6b5536" stroke="#3b2a14" stroke-width="2"/><rect x="4" y="278" width="112" height="14" rx="3" fill="#6b5536" stroke="#3b2a14" stroke-width="2"/></svg>`;
 }
-document.addEventListener('click', e => { const t = e.target.closest('[data-wseg],[data-wstep],[data-wmore]'); if (!t) return; const box = t.closest('.wheel'); if (!box) return;
-  let a = +box.dataset.a, more = !!box.querySelector('.wdetail p'); if (t.dataset.wseg != null) { a = +t.dataset.wseg; more = true; } else if (t.dataset.wstep) { a = (a + +t.dataset.wstep + WHEEL.length) % WHEEL.length; } else more = true;
-  if (st.tour) st.tour.wheelHold = true; box.outerHTML = wheelHtml(a, more); });
-
-const TOUR_MS = REDUCED ? 14000 : 10000;
-const TOUR = [
-  { id: 'title', zoom: null,
-    title: 'Taipan!', sub: 'South China Sea · 1760',
-    text: () => `Up to six merchant houses race to become <b>tai-pan</b>, the greatest trader on the China coast. The first to fill the vault in Canton with <b>${E.CFG.goalKg} kg of gold</b> wins.`,
-    art: () => `<div class="tseals">${ANIMALS.map(a => `<span class="seal" style="background:${a[3]}">${a[1]}</span>`).join('')}</div><div class="small muted it">A tribute to the 1982 classic by Art Canfil.</div>` },
-  { id: 'qual', zoom: ['kanton', 3.2],
-    title: 'Everyone starts at the bottom', sub: 'The qualification rounds',
-    text: () => `No ship, no money. For three nights you work in Canton: carry cargo at Whampoa, run dice in Hog Lane, or sail one night with a pirate captain. Safe jobs pay little; risky ones can cost you half your savings. What you save, plus ${E.QBASE} taels and a junk, is your start.`,
-    art: () => tourJobs() },
-  { id: 'ports', zoom: null,
-    title: 'Thirteen ports', sub: 'Buy cheap, sell dear',
-    text: () => `Every port has goods it sells cheap and goods it pays well for. Tea is cheap in Canton, pepper in Calicut, nutmeg in Banda, opium in Calcutta. Prices drift every month, and now and then a port runs short and prices jump.`,
-    art: () => `<div class="tgoods">${E.GOODS.map(g => `<span>${esc(g.name)} <b>~${g.base}</b></span>`).join('')}</div><div class="small muted">Typical taels per chest. A junk holds 20 chests.</div>` },
-  { id: 'wheel', zoom: null, hold: true,
-    title: 'One round, end to end', sub: 'Every month goes round the wheel',
-    text: () => `Five stops in port on your phone, then the fleet sails on the TV. Tap a step to stop the wheel and read more, or step through with the arrows.`,
-    art: () => wheelHtml(0) },
-  { id: 'month', zoom: null,
-    title: 'A month in port', sub: 'On your phone',
-    text: () => `Your phone walks you through the <b>tavern</b>, the <b>market</b>, <b>curios & auction</b>, the <b>shipyard</b> and <b>departure</b>. Skip what you don't need. Your lantern on the TV turns green when you're done.`,
-    art: () => `<div class="tsteps"><span>Tavern</span>›<span>Market</span>›<span>Curios</span>›<span>Shipyard</span>›<span>Departure</span></div><div class="tlanterns" id="tlant">${[0, 1, 2, 3].map(() => lantern(false, true)).join('')}</div>` },
-  { id: 'curios', zoom: null,
-    title: 'Treasures and fakes', sub: 'Back rooms, appraisers and auctions',
-    text: () => `Porcelain, jade, katanas, sapphires… Buy them cheap in back rooms, but many are fakes, and papers can be forged too. Ask the appraiser, sell to a dealer, or bid against the others when the lot is cried on the TV. A real piece in the right port can make a fortune.`,
-    art: () => `<div class="row" style="justify-content:center;gap:8px">${['dragonvase', 'katana', 'jadedisc', 'clock', 'sapphire'].map(k => itemArt({ k }, 64)).join('')}</div>` },
-  { id: 'tavern', zoom: null,
-    title: 'The tavern', sub: 'Ears are cheap. Mouths cost a drink.',
-    text: () => `Every port has its tavern and its keeper. Buy a stranger a drink and you hear where prices are high or where pirates lurk. A few drinks make the story more reliable; too many and they start making things up. The keeper sells insider deals too.`,
-    art: () => `<div class="row" style="gap:14px;align-items:center;justify-content:center">${signboard(TAVERNS.macao[2], TAVERNS.macao[0])}<div class="folk" style="text-align:center">${portrait({ ...KEEPERS.macao, n: TAVERNS.macao[1] }, 92)}<div class="nm">${esc(TAVERNS.macao[1])}</div></div></div>` },
-  { id: 'sail', zoom: null, route: ['kanton', 'batavia'],
-    title: 'To new adventures!', sub: 'The voyage',
-    text: () => `Pick a destination. When every lantern is green, press <b>To new adventures!</b> and the fleet sails across the TV. A voyage takes one month or more, depending on distance and your ship.`,
-    art: () => `<div class="small muted it">Canton to Batavia: ${E.travelMonths('kanton', 'batavia', 'djonk')} months in a junk.</div>` },
-  { id: 'battle', zoom: 'mid', route: ['kanton', 'batavia'], battle: true,
-    title: 'Pirates!', sub: "And Li Yuen's war junks",
-    text: () => `The sea is not safe. Every round of a battle, your phone asks: <b>Fight</b> or <b>Flee</b>? If you don't answer within 30 seconds, your captain decides. Guns sink ships, and sunk ships pay booty. Pay Li Yuen for protection, or meet his fleet.`,
-    art: () => `<div class="tbtns"><span class="f">Fight</span><span>Flee</span></div>` },
-  { id: 'work', zoom: null,
-    title: 'Never sit idle', sub: 'Jobs in port, prizes at sea',
-    text: () => `Staying in port? Take a job: safe work on the docks, or smuggling silver past the customs boat. At sea you can <b>hunt for prizes</b>: fat merchant junks with cash and cargo, but more pirates find you too.`,
-    art: () => tourJobs(true) },
-  { id: 'gold', zoom: ['kanton', 2.4], vault: true,
-    title: 'Gold in the vault', sub: 'How to win',
-    text: () => `Profits become gold in the vault in Canton, at the day's gold price. Buy a bigger ship along the way: junk, lorcha, brig, and the mighty East Indiaman. The first house with ${E.CFG.goalKg} kg in the vault is tai-pan.`,
-    art: () => `<div class="tvault"><i id="tvaultbar"></i></div><div class="tships">${E.SHIPS.map(s => `<span>${esc(s.name)}<br><b>${s.cargo}</b> chests</span>`).join('')}</div>` },
-  { id: 'join', zoom: null,
-    title: 'Sign on', sub: 'Ready, merchant?',
-    text: () => `Open the game on your phone, write your name in the harbour master's book, and pick an emblem. When everyone has signed on, the host starts the game.`,
-    art: () => `<div class="tseals">${ANIMALS.map(a => `<span class="seal" style="background:${a[3]}">${a[1]}</span>`).join('')}</div>` }
-];
-function tourJobs(work) {
-  const jobs = work ? [['Mend nets', 'safe', 'var(--green)'], ['Escort a boat', 'some risk', 'var(--gold)'], ['Smuggle silver', 'high risk', 'var(--red)']]
-    : [['Carry cargo', 'safe', 'var(--green)'], ['Taste tea', 'some risk', 'var(--gold)'], ['A night with pirates', 'high risk', 'var(--red)']];
-  return `<div class="tjobs">${jobs.map(([n, r, c]) => `<span style="border-color:${c}">${n}<br><i style="color:${c}">${r}</i></span>`).join('')}</div>`;
+function howHtml(i, flip) {
+  const s = i < 0 ? HOW_INTRO : i >= HOW.length ? { title: 'A whole round', sub: 'The sand has run out', text: () => 'That was one month. The hourglass turns over and the next round begins in the tavern. Start again to go through it once more, or close and sign on.', scene: () => `<div class="hs-seals">${ANIMALS.slice(0, 4).map(a => `<span class="seal" style="background:${a[3]}">${a[1]}</span>`).join('')}</div>` } : HOW[i];
+  return `<div class="how"><div class="how-left">${hourglassSvg(i, flip)}<ol class="how-steps">${HOW.map((h, k) => `<li data-hi="${k}" class="${k === i ? 'on' : k < i ? 'done' : ''} ${h.port ? 'port' : 'sea'}">${k < i ? '✓ ' : ''}${esc(h.n)}</li>`).join('')}</ol><div class="small muted it how-where">${i >= 0 && i < HOW.length ? (HOW[i].port ? 'In port, on your phone' : 'The fleet sails, on the TV') : ''}</div></div>
+    <div class="how-right"><div class="how-scene" data-k="${i}">${s.scene()}</div><div class="how-text"><div class="sc muted small">${esc(s.sub)}</div><h1>${esc(s.title)}</h1><p>${s.text()}</p></div>
+      <div class="how-nav"><button data-hgo="-1" ${i < 0 ? 'disabled' : ''}>‹ Back</button>${i >= HOW.length ? '<button class="dark" data-hgo="restart">Turn the hourglass</button>' : `<button class="dark" data-hgo="1">${i < 0 ? 'Start a round ›' : i === HOW.length - 1 ? 'Finish the round ›' : 'Next: ' + esc(HOW[i + 1].n) + ' ›'}</button>`}<button data-hgo="close">Close</button></div></div></div>`;
 }
-
-// ---------- TV ----------
-function openTour(i = 0) {
-  st.tour = { i, t0: performance.now() };
-  $('tv').classList.add('touring', 'sailing');
-  let el = $('tour'); if (!el) { el = document.createElement('div'); el.id = 'tour'; $('mapwrap').appendChild(el); const fx = document.createElement('div'); fx.id = 'tourfx'; $('mapbox').appendChild(fx); }
-  tourScene();
-  const step = now => { if (!st.tour) return; tourTick(now); st.tour.raf = requestAnimationFrame(step); };
-  st.tour.raf = requestAnimationFrame(step);
-  document.addEventListener('keydown', tourKeys);
+function howShow(box, i, flip) { st.how = i; box.innerHTML = howHtml(i, flip); }
+function howNav(box, a) {
+  if (a === 'close') return box.id === 'ptour' ? (box.hidden = true) : closeTour();
+  if (a === 'restart') { box.querySelector('.hglass').classList.add('turning'); setTimeout(() => howShow(box, 0), 900); return; }
+  const n = Math.max(-1, Math.min(HOW.length, st.how + +a)); howShow(box, n);
 }
-function closeTour() {
-  if (!st.tour) return; cancelAnimationFrame(st.tour.raf); st.tour = null;
-  $('tv').classList.remove('touring', 'sailing'); $('tour').innerHTML = ''; $('tourfx').innerHTML = ''; $('mapbox').style.transform = '';
-  document.removeEventListener('keydown', tourKeys); render();
+function howBind(box) { box.onclick = e => { const b = e.target.closest('[data-hgo],[data-hi]'); if (!b) return; if (b.dataset.hi) howShow(box, +b.dataset.hi); else howNav(box, b.dataset.hgo); }; }
+function openTour(i = -1) {
+  st.tour = { i }; $('tv').classList.add('touring', 'sailing');
+  let el = $('tour'); if (!el) { el = document.createElement('div'); el.id = 'tour'; $('mapwrap').appendChild(el); }
+  howShow(el, i); howBind(el); document.addEventListener('keydown', tourKeys);
 }
-function tourKeys(e) { if (e.key === 'Escape') closeTour(); if (e.key === 'ArrowRight') tourGo(1); if (e.key === 'ArrowLeft') tourGo(-1); }
-function tourGo(d) { st.tour.wheelHold = false; const n = st.tour.i + d; if (n < 0) return; if (n >= TOUR.length) return closeTour(); st.tour.i = n; st.tour.t0 = performance.now(); tourScene(); }
-function tourScene() {
-  const s = TOUR[st.tour.i], mb = $('mapbox');
-  if (!s.zoom) { mb.style.transform = ''; }
-  else { const [cx, cy] = s.zoom === 'mid' ? routePoint(...s.route, .42) : xy(E.P[s.zoom[0]]); mb.style.transformOrigin = `${cx}% ${cy}%`; mb.style.transform = `scale(${s.zoom === 'mid' ? 2.6 : s.zoom[1]})`; }
-  const fx = $('tourfx'); let html = '';
-  if (s.id === 'ports') html = E.PORTS.map((p, k) => { const [x, y] = xy(p); return `<div class="tport" style="left:${x}%;top:${y}%;animation-delay:${k * .35}s"><span>${esc(p.name)}</span></div>`; }).join('');
-  if (s.id === 'qual' || s.id === 'gold') { const [x, y] = xy(E.P.kanton); html = `<div class="ring" style="left:${x}%;top:${y}%"></div>`; }
-  if (s.route) html += `<svg class="troute" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="${routeD(...s.route)}" pathLength="1"/></svg><div class="tship" id="tship">${JUNK('#efe0b8')}</div>`;
-  if (s.battle) { const [x, y] = routePoint(...s.route, .42); for (let i = 0; i < 4; i++) { const ang = Math.PI * (.15 + .7 * i / 3); html += `<div class="foe" id="tfoe${i}" style="left:${x + Math.cos(ang) * 6}%;top:${y - Math.sin(ang) * 5.4}%;animation-delay:${-i * .37}s">${JUNK('#1f1a14')}</div>`; } html += `<div class="ring" style="left:${x}%;top:${y}%"></div>`; }
-  fx.innerHTML = html; fx.dataset.scene = s.id; st.tour.fired = 0;
-  const big = s.id === 'title';
-  $('tour').innerHTML = `<div class="tcard ${big ? 'big' : ''} ${s.id === 'battle' ? 'side' : ''}"><div class="sc muted">${esc(s.sub)}</div><h1>${esc(s.title)}</h1><p>${s.text()}</p>${s.art()}</div>
-    <div class="tnav"><button id="tprev" ${st.tour.i === 0 ? 'disabled' : ''} aria-label="Previous">‹</button><div class="tdots">${TOUR.map((_, k) => `<i class="${k === st.tour.i ? 'on' : k < st.tour.i ? 'done' : ''}" data-ti="${k}"></i>`).join('')}</div><button id="tnext" aria-label="Next">${st.tour.i === TOUR.length - 1 ? 'Done' : '›'}</button><button id="tclose" aria-label="Close the tour">Close</button><div class="tprog"><i id="tprog"></i></div></div>`;
-  $('tprev').onclick = () => tourGo(-1); $('tnext').onclick = () => tourGo(1); $('tclose').onclick = closeTour;
-  for (const d of document.querySelectorAll('#tour [data-ti]')) d.onclick = () => tourGo(+d.dataset.ti - st.tour.i);
-}
-function tourTick(now) {
-  const s = TOUR[st.tour.i], el = now - st.tour.t0, f = Math.min(1, el / TOUR_MS);
-  const pr = $('tprog'); if (pr) pr.style.width = f * 100 + '%';
-  if (s.route) { const t = s.battle ? .42 : Math.min(1, el / (TOUR_MS * .8)), [x, y] = routePoint(...s.route, t), sh = $('tship'); if (sh) { sh.style.left = x + '%'; sh.style.top = y + '%'; } }
-  if (s.id === 'month') { const n = Math.floor(el / 1700); const ls = document.querySelectorAll('#tlant .lantern'); ls.forEach((l, k) => { l.classList.toggle('g', k < n); l.classList.toggle('y', k >= n); }); }
-  if (s.id === 'gold') { const b = $('tvaultbar'); if (b) b.style.width = Math.min(100, 8 + el / TOUR_MS * 110) + '%'; }
-  if (s.battle && !REDUCED) { const k = Math.floor((el - 1200) / 1500); while (st.tour.fired <= k && st.tour.fired < 6) { tourVolley(st.tour.fired); st.tour.fired++; } }
-  if (s.id === 'wheel' && !st.tour.wheelHold) { const k = Math.floor(el / 2200) % WHEEL.length, box = document.querySelector('#tour .wheel'); if (box && +box.dataset.a !== k) box.outerHTML = wheelHtml(k); }
-  if (el >= TOUR_MS && !s.hold) tourGo(1);
-}
-function tourVolley(k) {
-  const fx = $('tourfx'), [x, y] = routePoint(...TOUR.find(s => s.battle).route, .42), alive = [...fx.querySelectorAll('.foe:not(.sunk)')];
-  const spots = k % 2 === 0 ? [[x, y, 'flash'], ...alive.slice(0, 3).map(f => [parseFloat(f.style.left), parseFloat(f.style.top), 'puff'])] : [[x + 1, y - 1, 'puff']];
-  spots.forEach(([a, b, c], i) => { const p = document.createElement('div'); p.className = c; p.style.left = a + '%'; p.style.top = b + '%'; p.style.animationDelay = i * 90 + 'ms'; fx.appendChild(p); setTimeout(() => p.remove(), 1200); });
-  if (k % 2 === 0 && alive.length) setTimeout(() => alive[alive.length - 1].classList.add('sunk'), 500);
-}
-
-// ---------- phone: the same story as swipeable cards ----------
+function closeTour() { if (!st.tour) return; st.tour = null; $('tv').classList.remove('touring', 'sailing'); $('tour').innerHTML = ''; document.removeEventListener('keydown', tourKeys); render(); }
+function tourKeys(e) { const el = $('tour'); if (e.key === 'Escape') closeTour(); if (e.key === 'ArrowRight') howNav(el, st.how >= HOW.length ? 'restart' : 1); if (e.key === 'ArrowLeft') howNav(el, -1); }
 function openPhoneTour() {
   let el = $('ptour'); if (!el) { el = document.createElement('div'); el.id = 'ptour'; document.body.appendChild(el); }
-  el.hidden = false;
-  el.innerHTML = `<div class="ptrack" id="ptrack">${TOUR.map((s, k) => `<section class="pcard"><div class="sc muted">${k + 1} of ${TOUR.length} · ${esc(s.sub)}</div><h1>${esc(s.title)}</h1><p>${s.text()}</p>${s.art()}</section>`).join('')}</div>
-    <div class="pnav"><div class="tdots" id="pdots">${TOUR.map((_, k) => `<i class="${k ? '' : 'on'}"></i>`).join('')}</div><button id="pclose" class="dark">Close</button></div>`;
-  const tr = $('ptrack');
-  tr.onscroll = () => { const k = Math.round(tr.scrollLeft / tr.clientWidth); [...$('pdots').children].forEach((d, i) => d.className = i === k ? 'on' : i < k ? 'done' : ''); };
-  $('pclose').onclick = () => { el.hidden = true; };
+  el.hidden = false; howShow(el, -1); howBind(el);
 }
 
 // ---------- invite links ----------
@@ -1488,8 +1407,8 @@ function sideDrawer() {
       $('side').appendChild(d);
       $('goFull').onclick = () => { const e = document.documentElement; (e.requestFullscreen || e.webkitRequestFullscreen || (() => {})).call(e); }; }
     for (const b of document.querySelectorAll('#side [data-copy]')) b.onclick = () => copyText(b.dataset.copy, b);
-    if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
-    if (st.phase === 'lobby' && !$('lobbyTour')) { const lb = $('tvlobby'); if (lb) { const b = document.createElement('button'); b.id = 'lobbyTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(0); const h = lb.querySelector('h1'); h ? h.after(b) : lb.prepend(b); } }
+    if (st.phase === 'lobby' && !$('openTour')) { const b = document.createElement('button'); b.id = 'openTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(-1); const side = $('side'); side.insertBefore(b, side.children[1] || null); }
+    if (st.phase === 'lobby' && !$('lobbyTour')) { const lb = $('tvlobby'); if (lb) { const b = document.createElement('button'); b.id = 'lobbyTour'; b.className = 'dark'; b.textContent = 'How to play'; b.onclick = () => openTour(-1); const h = lb.querySelector('h1'); h ? h.after(b) : lb.prepend(b); } }
     if (st.phase === 'lobby') addDedication($('tvlobby'), 'dedTv');
     if (st.isOwner && st.phase !== 'end') $('side').appendChild(keptPanel('hostLead', 'Players and control', 'card small'));
     sideDrawer();

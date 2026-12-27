@@ -109,6 +109,43 @@ button.runner{width:100%;margin-top:6px;min-height:38px;font-size:14px;backgroun
 .wseg{cursor:pointer}.wseg path{fill:#efe0bb;stroke:#3b2a14;stroke-width:1.2;transition:fill .3s}.wseg.sea path{fill:#d9e1d2}.wseg.on path{fill:#c08a2a}.wseg text{font:9px 'IM Fell English SC',serif;fill:#3b2a14;pointer-events:none}.wseg.on text{fill:#fff}
 .wc1{font:15px 'Pirata One',serif;fill:#3b2a14}.wc2{font:italic 9px 'IM Fell English',serif;fill:#6b5536}
 .wdetail{width:100%;text-align:left}.wdetail .row button{min-height:34px;min-width:34px}.wmore{font-size:13px;min-height:30px;margin-top:4px}
+.how{display:flex;gap:2%;height:100%;box-sizing:border-box;padding:2%;pointer-events:auto}
+#tour .how{position:absolute;inset:0;zoom:calc(var(--tvz,1.8) * .6)}#tour .how-scene>*{zoom:1.5}#tour .hglass{height:min(58vh,520px)}#tour .how-text h1{font-size:48px}#tour .how-text p{font-size:23px}#tour .how-steps li{font-size:17px}
+.how-left,.how-right{background:rgba(243,231,198,.96);border:2px solid var(--ink);border-radius:8px;box-shadow:0 8px 30px #0006}
+.how-left{flex:0 0 31%;display:flex;flex-direction:column;align-items:center;padding:14px;box-sizing:border-box;gap:8px}
+.hglass{height:min(46vh,340px);width:auto;transition:transform .9s ease-in-out}.hglass.turning{transform:rotate(180deg)}
+.hglass .cur{animation:sandPulse 1.6s ease-in-out infinite}.hglass .stream{stroke:#c08a2a;stroke-width:3;stroke-dasharray:4 5;animation:sandRun .6s linear infinite}
+@keyframes sandPulse{50%{opacity:.7}}@keyframes sandRun{to{stroke-dashoffset:-9}}
+.how-steps{list-style:none;margin:0;padding:0;width:100%;display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.how-steps li{cursor:pointer;border:1px solid #3b2a1444;border-radius:12px;padding:3px 8px;font-family:'IM Fell English SC',serif;font-size:15px;background:#efe0bb}
+.how-steps li.sea{background:#d9e1d2}.how-steps li.on{background:var(--gold);color:#fff;border-color:var(--ink)}.how-steps li.done{opacity:.65}
+.how-right{flex:1;display:flex;flex-direction:column;padding:16px 22px;box-sizing:border-box;min-width:0}
+.how-scene{flex:0 0 46%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border-bottom:1px solid #3b2a1433;overflow:hidden}
+.how-text{flex:1;overflow:auto}.how-text h1{font-size:40px;margin:2px 0 6px;line-height:1}.how-text p{font-size:19px;line-height:1.4;margin:0}
+.how-nav{display:flex;gap:8px;justify-content:flex-end;padding-top:8px}.how-nav button{min-height:40px}
+.hs-seals{display:flex;gap:8px}.hs-seals .seal{width:46px;height:46px;font-size:26px;animation:wIn .6s ease-out both}
+.hs-vault{width:70%;height:14px;border:2px solid var(--ink);border-radius:8px;overflow:hidden;background:#fff8e6}.hs-vault i{display:block;height:100%;background:var(--gold);animation:fillUp 4s ease-in-out infinite}
+@keyframes fillUp{from{width:5%}to{width:100%}}
+.hs-talk{display:flex;flex-direction:column;align-items:center;max-width:260px}
+.hs-market{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}.hs-good{display:flex;flex-direction:column;align-items:center;border:1.5px solid var(--ink);border-radius:6px;padding:6px 12px;background:#fff8e6;animation:wIn .5s ease-out both}
+.hs-good b{font-family:'Pirata One',serif;font-size:28px}.hs-good i{font-style:normal;animation:blinkA 1.4s ease-in-out infinite}.hs-good i.up{color:var(--green)}.hs-good i.down{color:var(--red)}
+@keyframes blinkA{50%{opacity:.25}}
+.hs-curios{display:flex;gap:18px}.hs-item{display:flex;flex-direction:column;align-items:center;gap:6px;animation:wIn .5s ease-out both}.hs-item .verdict{animation:wIn .4s ease-out both}
+.hs-ships{display:flex;gap:10px;text-align:center;font-size:13px}.hs-ships span{animation:wIn .5s ease-out both}.hs-ships svg{width:44px}
+.hs-lanterns{display:flex;gap:18px}.hs-lanterns span .lantern{animation:litUp 4s steps(1) infinite;animation-delay:var(--d)}
+@keyframes litUp{0%{filter:none}30%,100%{filter:hue-rotate(70deg) saturate(1.4)}}
+.hs-auction{display:flex;gap:20px;align-items:center}.hs-prices{position:relative;width:170px;height:70px}.hs-prices b,.hs-prices .stamp{position:absolute;left:0;top:8px;font-family:'Pirata One',serif;font-size:44px;opacity:0;animation:pricePop 4.8s infinite;animation-delay:var(--d)}
+.hs-prices .stamp{font-size:34px;top:6px}
+@keyframes pricePop{0%{opacity:0;transform:translateY(6px)}5%,22%{opacity:1;transform:none}27%,100%{opacity:0}}
+.hs-sea{position:relative;width:300px;height:150px}.hs-sea svg{width:46px}.hs-me{position:absolute;left:30px;top:50px}.hs-foe{position:absolute;top:20px;left:190px;animation:bob 2s ease-in-out infinite;animation-delay:var(--d)}.hs-foe:nth-child(3){top:60px;left:230px}.hs-foe:nth-child(4){top:100px;left:180px}
+@keyframes bob{50%{transform:translateY(-5px)}}
+.hs-sea .meter{position:absolute;left:20px;right:20px;bottom:0}.hs-needle{position:absolute;top:-4px;bottom:-4px;width:4px;background:var(--red);animation:swing 2.2s ease-in-out infinite alternate}
+@keyframes swing{from{left:2%}to{left:96%}}
+.hs-arrive{display:flex;flex-direction:column;align-items:center;gap:8px}.hs-ship svg{width:56px;animation:sailIn 3s ease-out infinite}.hs-port{font-family:'Pirata One',serif;font-size:28px}
+@keyframes sailIn{from{transform:translateX(-120px);opacity:.3}60%,to{transform:none;opacity:1}}
+#ptour{overflow:auto}#ptour .how{flex-direction:column;height:auto;min-height:100%;padding:10px;gap:10px}#ptour .how-left{flex:none;flex-direction:row;flex-wrap:wrap;justify-content:center}#ptour .hglass{height:200px}#ptour .how-steps{width:auto;flex:1;grid-template-columns:1fr}
+#ptour .how-scene{min-height:180px}#ptour .how-text h1{font-size:30px}#ptour .how-text p{font-size:16px}#ptour .how-where{width:100%;text-align:center}
+@media (prefers-reduced-motion:reduce){.how *{animation:none!important}.hs-prices b:last-of-type,.hs-prices .stamp{opacity:1}}
 #mapDate{position:absolute;left:1.6%;top:17.6%;font-family:'Pirata One',serif;font-size:calc(1.9vmin * var(--tvz,1));color:var(--ink);background:var(--paper);border:1.5px solid var(--ink);border-radius:4px;padding:.15em .7em;box-shadow:0 2px 6px #0003;z-index:3;pointer-events:none}
 #mapwrap{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#d9bd85}
 #mapbox{transition:transform 1.6s ease;position:relative;aspect-ratio:1600/1131;max-width:100%;max-height:100%;width:100%}
