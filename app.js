@@ -160,7 +160,8 @@ function renderPhone() {
       `<div class="card"><h2>The shipyard</h2>${kanton ? '' : `<div class="small muted it">Yard prices here are ${Math.round((E.yard(pl.port) - 1) * 100)}% above Canton. New ships and Li Yuen's protection are only sold in Canton.</div>`}
       <div class="row" style="margin-top:6px"><span class="grow">Repair the hull (${pl.hull}%)<br><span class="small muted">${rc} taels per %${st.draft.repair && pp.hull < 100 ? ` · cash runs out at ${pp.hull}%` : ''}</span></span><button data-repair class="${st.draft.repair ? 'on' : ''}" ${sent || pl.hull >= 100 ? 'disabled' : ''}>${st.draft.repair ? `Repairing to ${pp.hull}%` : fmt(full) + ' taels'}</button></div>
       <div class="row" style="margin-top:6px"><span class="grow">Buy guns (${fmt(gc)} each)<br><span class="small muted">each takes the space of ${E.CFG.gunSpace} chests</span></span><button data-gun="-1" ${sent || !st.draft.guns ? 'disabled' : ''}>−</button><b>${st.draft.guns}</b><button class="dark" data-gun="1" ${sent ? 'disabled' : ''}>Buy</button></div>
-      ${kanton && next ? `<div class="row" style="margin-top:6px"><span class="grow">Trade up to ${esc(next.name)}<br><span class="small muted">${next.cargo} chests · ${fmt(next.price - Math.round(E.S[pl.ship].price * E.CFG.tradeIn))} taels with trade-in</span></span><button data-ship="${next.id}" class="${st.draft.ship ? 'on' : ''}" ${sent ? 'disabled' : ''}>${st.draft.ship ? 'Buying' : 'Buy'}</button></div>` : ''}
+      ${kanton ? E.SHIPS.slice(E.SHIPS.findIndex(x => x.id === pl.ship) + 1).map(nx => { const cost = nx.price - Math.round(E.S[pl.ship].price * E.CFG.tradeIn), on = st.draft.ship === nx.id;
+        return `<div class="row" style="margin-top:6px"><span class="grow">Trade up to ${esc(nx.name)}<br><span class="small muted">${nx.cargo} chests · ${nx.guns}–${nx.maxGuns} guns${nx.river ? ' · can sail the river' : ''} · <b>${fmt(cost)}</b> taels with trade-in</span></span><button data-ship="${nx.id}" class="${on ? 'on' : ''}" ${sent ? 'disabled' : ''}>${on ? 'Buying' : 'Buy'}</button></div>`; }).join('') : ''}
       ${kanton ? `<div class="row" style="margin-top:6px"><span class="grow">Li Yuen's protection for ${E.CFG.tributeMonths} months${pl.tributeUntil >= g.month ? `<br><span class="small muted">valid until ${esc(monthName(pl.tributeUntil))}</span>` : ''}</span><button data-tribute class="${st.draft.tribute ? 'on' : ''}" ${sent ? 'disabled' : ''}>${st.draft.tribute ? 'Paying' : fmt(E.CFG.tribute)}</button></div>` : ''}</div>`;
     main += bankHtml(g, pl, pp, sent);
   } else {
@@ -347,7 +348,7 @@ function curiosHtml(g, pl, pp, sent) {
           return `<button data-isteal="${it.id}" data-thief="${k}" class="${st8 === k ? 'on' : ''}" ${sent || buying || (cu.steal && cu.steal.id !== it.id) ? 'disabled' : ''} style="font-size:13px">Steal: ${esc(t.name.replace(/^an? /, ''))}<br>${fmt(c)} · ${Math.round(t.p * 100)}%</button>`; }).join('')}</div></div>` }); }).join('');
   } else {
     const lots = E.lotsFor(g, here).filter(l => l.owner !== st.uid);
-    h += `<div class="small muted it">These pieces are cried on the TV when the fleet sails. Bid live from your phone then, or leave a highest bid here and the auctioneer bids for you.</div>` + lots.map(it => { const b = cu.bids[it.id], step = E.lotStep(it);
+    h += `<div class="small muted it">Leave a bid to show interest: the piece is then cried on the TV when the fleet sails, and you can bid on live from your phone. Your bid here is your floor; the auctioneer bids for you up to it. Pieces nobody bids on are sold quietly to collectors.</div>` + lots.map(it => { const b = cu.bids[it.id], step = E.lotStep(it);
       return itemCard(it, { sent, where: `${it.owner ? 'consigned by a merchant' : 'from an estate'} · opens at ${fmt(it.reserve)}`,
         actions: `<div class="row" style="margin-top:6px"><button data-ibid="${it.id}" data-step="${-step}" ${sent || !b ? 'disabled' : ''}>−</button><div class="grow" style="text-align:center">${b ? `Highest bid: <b>${fmt(b)}</b>` : '<span class="muted">No bid left</span>'}</div><button class="dark" data-ibid="${it.id}" data-step="${step}" ${sent ? 'disabled' : ''}>${b ? '+' : 'Leave a bid'}</button></div>` }); }).join('');
   }
@@ -777,7 +778,8 @@ $('ph-body').addEventListener('click', e => {
   else if (b.dataset.gun) { const before = d.guns; d.guns = Math.max(0, d.guns + +b.dataset.gun);
     if (d.guns > before) { const { pl } = preview(), want = base.guns + d.guns; // did it actually fit?
       if (pl.guns < want) { d.guns = Math.max(0, pl.guns - base.guns); const S = E.S[pl.ship]; toast(pl.guns >= S.maxGuns ? `A ${S.name.toLowerCase()} carries at most ${S.maxGuns} guns.` : E.cargoFree(pl) < E.CFG.gunSpace ? `No room: a gun takes the space of ${E.CFG.gunSpace} chests.` : 'Not enough cash.'); } } }
-  else if (b.dataset.ship) d.ship = d.ship ? null : b.dataset.ship;
+  else if (b.dataset.ship) { const id = b.dataset.ship; if (d.ship === id) d.ship = null; else { d.ship = id; const p = preview().pl; if (p.ship !== id) { d.ship = null; const cost = E.S[id].price - Math.round(E.S[base.ship].price * E.CFG.tradeIn), sales = Object.entries(d.trade || {}).filter(([, q]) => q < 0).reduce((a, [g, q]) => a - q * st.game.prices[base.port][g], 0);
+      toast(`Not enough cash: the ${E.S[id].name.toLowerCase()} costs ${fmt(cost)} taels with trade-in, you have ${fmt(base.cash + sales)}${sales ? ' after your sales' : ''}.`); } } }
   else if ('tribute' in b.dataset) d.tribute = !d.tribute;
   render();
 });
@@ -1225,6 +1227,32 @@ async function boot() {
 // ===== How to play: a guided tour of the game, on the TV (with the sea chart) and on the phone (as cards) =====
 // Shown only on the device that opened it; nothing is written to the shared game.
 
+// ---------- one round, end to end, as a wheel you can stop and step through ----------
+const WHEEL = [
+  { n: 'Tavern', short: 'Gossip, tips and an appraiser', more: 'Buy strangers a drink for prices, pirate waters and coming shortages; one to three drinks make them truthful, more and they ramble. The keeper sells an introduction (an insider deal). The appraiser judges valuables and can be hired as your agent.' },
+  { n: 'Market', short: 'Buy cheap, sell dear', more: 'Eleven goods, prices drift every month. Market news shows shortages and gluts that are happening now. Insider deals halve the price of one good in one port. Purchases only happen when you sail, so you can change your mind.' },
+  { n: 'Curios', short: 'Back room and auction house', more: 'Buy valuables cheaply in the back room (many are fakes) or have one stolen. Send a runner for the appraiser\'s verdict. Sell to a dealer at once, put a piece up for auction, or leave a bid on a lot to take part in the live auction.' },
+  { n: 'Shipyard', short: 'Repairs, guns, ships, bank', more: 'Repair the hull and buy guns in every port. In Canton: bigger ships, Li Yuen\'s protection and gold for the vault. Banks (Canton, Batavia) and money houses appraise valuables for 50 taels and lend on them.' },
+  { n: 'Departure', short: 'Sail, or stay and work', more: 'Choose the next port, or stay a month and take a job (safe, some risk, high risk). Choose what your captain does in battle if you don\'t answer, and whether to hunt for prizes on the way. Your lantern turns green.' },
+  { n: 'Auction', short: 'The hammer falls', more: 'When everyone is ready, the lots someone has bid on are cried on the TV. Bid live from your phone if you are in that port or have an agent there. Other pieces are sold quietly to collectors.' },
+  { n: 'At sea', short: 'Pirates, storms, prizes', more: 'Battles are fought at the same time on every phone: pick a target ship, stop the needle in the gold for a good shot, or flee. Storms damage hulls and valuables in the hold.' },
+  { n: 'Arrival', short: 'A new port, new prices', more: 'Prices have moved. Rumours come true, or don\'t. What your agents bought waits for you where they are. Prisoners count the days. Then the round starts again in the tavern.' }
+];
+function wheelHtml(a = 0, more = false) {
+  const n = WHEEL.length, R = 96, r = 46, seg = (i) => { const a0 = (i / n - .25) * 2 * Math.PI + .02, a1 = ((i + 1) / n - .25) * 2 * Math.PI - .02, p = (rr, t) => `${100 + rr * Math.cos(t)} ${100 + rr * Math.sin(t)}`;
+    return `M${p(r, a0)} L${p(R, a0)} A${R} ${R} 0 0 1 ${p(R, a1)} L${p(r, a1)} A${r} ${r} 0 0 0 ${p(r, a0)}Z`; };
+  const lab = i => { const t = ((i + .5) / n - .25) * 2 * Math.PI; return [100 + 71 * Math.cos(t), 100 + 71 * Math.sin(t)]; };
+  const w = WHEEL[a], port = a <= 4;
+  return `<div class="wheel" data-a="${a}"><svg viewBox="0 0 200 200" class="wsvg" role="img" aria-label="One round of the game">
+    ${WHEEL.map((s, i) => { const [x, y] = lab(i); return `<g data-wseg="${i}" class="wseg ${i === a ? 'on' : ''} ${i <= 4 ? 'port' : 'sea'}"><path d="${seg(i)}"/><text x="${x}" y="${y + 3}" text-anchor="middle">${esc(s.n)}</text></g>`; }).join('')}
+    <text x="100" y="94" text-anchor="middle" class="wc1">${port ? 'In port' : 'The fleet sails'}</text><text x="100" y="110" text-anchor="middle" class="wc2">${port ? 'on your phone' : 'on the TV'}</text></svg>
+    <div class="wdetail"><div class="row"><button data-wstep="-1" aria-label="Previous step">‹</button><div class="grow"><b>${a + 1}. ${esc(w.n)}</b> · ${esc(w.short)}</div><button data-wstep="1" aria-label="Next step">›</button></div>
+    ${more ? `<p class="small">${esc(w.more)}</p>` : `<button class="wmore" data-wmore>More about this step</button>`}</div></div>`;
+}
+document.addEventListener('click', e => { const t = e.target.closest('[data-wseg],[data-wstep],[data-wmore]'); if (!t) return; const box = t.closest('.wheel'); if (!box) return;
+  let a = +box.dataset.a, more = !!box.querySelector('.wdetail p'); if (t.dataset.wseg != null) { a = +t.dataset.wseg; more = true; } else if (t.dataset.wstep) { a = (a + +t.dataset.wstep + WHEEL.length) % WHEEL.length; } else more = true;
+  if (st.tour) st.tour.wheelHold = true; box.outerHTML = wheelHtml(a, more); });
+
 const TOUR_MS = REDUCED ? 14000 : 10000;
 const TOUR = [
   { id: 'title', zoom: null,
@@ -1239,10 +1267,18 @@ const TOUR = [
     title: 'Thirteen ports', sub: 'Buy cheap, sell dear',
     text: () => `Every port has goods it sells cheap and goods it pays well for. Tea is cheap in Canton, pepper in Calicut, nutmeg in Banda, opium in Calcutta. Prices drift every month, and now and then a port runs short and prices jump.`,
     art: () => `<div class="tgoods">${E.GOODS.map(g => `<span>${esc(g.name)} <b>~${g.base}</b></span>`).join('')}</div><div class="small muted">Typical taels per chest. A junk holds 20 chests.</div>` },
+  { id: 'wheel', zoom: null, hold: true,
+    title: 'One round, end to end', sub: 'Every month goes round the wheel',
+    text: () => `Five stops in port on your phone, then the fleet sails on the TV. Tap a step to stop the wheel and read more, or step through with the arrows.`,
+    art: () => wheelHtml(0) },
   { id: 'month', zoom: null,
     title: 'A month in port', sub: 'On your phone',
-    text: () => `Each month your phone walks you through four stops: the <b>tavern</b>, the <b>market</b>, the <b>shipyard</b>, and <b>departure</b>. Skip what you don't need. Your lantern on the TV turns green when you're done.`,
-    art: () => `<div class="tsteps"><span>Tavern</span>›<span>Market</span>›<span>Shipyard</span>›<span>Departure</span></div><div class="tlanterns" id="tlant">${[0, 1, 2, 3].map(() => lantern(false, true)).join('')}</div>` },
+    text: () => `Your phone walks you through the <b>tavern</b>, the <b>market</b>, <b>curios & auction</b>, the <b>shipyard</b> and <b>departure</b>. Skip what you don't need. Your lantern on the TV turns green when you're done.`,
+    art: () => `<div class="tsteps"><span>Tavern</span>›<span>Market</span>›<span>Curios</span>›<span>Shipyard</span>›<span>Departure</span></div><div class="tlanterns" id="tlant">${[0, 1, 2, 3].map(() => lantern(false, true)).join('')}</div>` },
+  { id: 'curios', zoom: null,
+    title: 'Treasures and fakes', sub: 'Back rooms, appraisers and auctions',
+    text: () => `Porcelain, jade, katanas, sapphires… Buy them cheap in back rooms, but many are fakes, and papers can be forged too. Ask the appraiser, sell to a dealer, or bid against the others when the lot is cried on the TV. A real piece in the right port can make a fortune.`,
+    art: () => `<div class="row" style="justify-content:center;gap:8px">${['dragonvase', 'katana', 'jadedisc', 'clock', 'sapphire'].map(k => itemArt({ k }, 64)).join('')}</div>` },
   { id: 'tavern', zoom: null,
     title: 'The tavern', sub: 'Ears are cheap. Mouths cost a drink.',
     text: () => `Every port has its tavern and its keeper. Buy a stranger a drink and you hear where prices are high or where pirates lurk. A few drinks make the story more reliable; too many and they start making things up. The keeper sells insider deals too.`,
@@ -1290,7 +1326,7 @@ function closeTour() {
   document.removeEventListener('keydown', tourKeys); render();
 }
 function tourKeys(e) { if (e.key === 'Escape') closeTour(); if (e.key === 'ArrowRight') tourGo(1); if (e.key === 'ArrowLeft') tourGo(-1); }
-function tourGo(d) { const n = st.tour.i + d; if (n < 0) return; if (n >= TOUR.length) return closeTour(); st.tour.i = n; st.tour.t0 = performance.now(); tourScene(); }
+function tourGo(d) { st.tour.wheelHold = false; const n = st.tour.i + d; if (n < 0) return; if (n >= TOUR.length) return closeTour(); st.tour.i = n; st.tour.t0 = performance.now(); tourScene(); }
 function tourScene() {
   const s = TOUR[st.tour.i], mb = $('mapbox');
   if (!s.zoom) { mb.style.transform = ''; }
@@ -1314,7 +1350,8 @@ function tourTick(now) {
   if (s.id === 'month') { const n = Math.floor(el / 1700); const ls = document.querySelectorAll('#tlant .lantern'); ls.forEach((l, k) => { l.classList.toggle('g', k < n); l.classList.toggle('y', k >= n); }); }
   if (s.id === 'gold') { const b = $('tvaultbar'); if (b) b.style.width = Math.min(100, 8 + el / TOUR_MS * 110) + '%'; }
   if (s.battle && !REDUCED) { const k = Math.floor((el - 1200) / 1500); while (st.tour.fired <= k && st.tour.fired < 6) { tourVolley(st.tour.fired); st.tour.fired++; } }
-  if (el >= TOUR_MS) tourGo(1);
+  if (s.id === 'wheel' && !st.tour.wheelHold) { const k = Math.floor(el / 2200) % WHEEL.length, box = document.querySelector('#tour .wheel'); if (box && +box.dataset.a !== k) box.outerHTML = wheelHtml(k); }
+  if (el >= TOUR_MS && !s.hold) tourGo(1);
 }
 function tourVolley(k) {
   const fx = $('tourfx'), [x, y] = routePoint(...TOUR.find(s => s.battle).route, .42), alive = [...fx.querySelectorAll('.foe:not(.sunk)')];

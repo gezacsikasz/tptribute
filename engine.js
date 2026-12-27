@@ -552,13 +552,10 @@ function papersOf(it) {
 // ---------- the live auction: the month's interesting lots are cried on the TV and bid for from the phones ----------
 const COLLECTORS = ['a Hong merchant', 'the Dutch factor', 'a Parsee collector', "a daimyo's steward", 'an Armenian jeweller', 'a Jesuit father', 'a salt merchant from Yangzhou', 'an English nabob'];
 const lotStep = lot => Math.max(50, r50(lot.claim * .05));
-// which lots to cry live: those in ports where a merchant was this month, or where someone has a bid, an agent or a consignment
-function startLive(game, present) {
-  const want = new Set(Object.values(present)); for (const b of game.bids || []) want.add(b.port);
-  for (const pl of game.players) { for (const it of pl.items || []) if (it.consign && !it.pawn && it.at) want.add(it.at); for (const p of Object.keys(pl.agents || {})) want.add(p); }
-  const lots = []; for (const port of want) for (const lot of lotsFor(game, port)) lots.push({ port, lot });
-  const score = x => (x.lot.owner ? 3 : 0) + (game.bids || []).filter(b => b.lot === x.lot.id).length * 2 + Object.values(present).filter(p => p === x.port).length;
-  lots.sort((a, b) => score(b) - score(a)); const pick = lots.slice(0, 5); if (!pick.length) return null;
+function startLive(game, present) { // only pieces someone has shown interest in, by leaving a bid beforehand
+  const ids = new Set((game.bids || []).map(b => b.lot)), lots = [];
+  for (const port of new Set((game.bids || []).map(b => b.port))) for (const lot of lotsFor(game, port)) if (ids.has(lot.id)) lots.push({ port, lot });
+  const pick = lots.slice(0, 6); if (!pick.length) return null;
   const r = rng(0); r.setState(game.rngState);
   const queue = pick.map(({ port, lot }) => { const n = r.int(1, 3), npcs = [];
     for (let i = 0; i < n; i++) { const est = (r.chance(.75) ? itemValue(lot, port) : lot.claim * .9) * r.range(.55, 1); npcs.push({ name: r.pick(COLLECTORS), max: Math.round(est * .9 / 10) * 10 }); }
