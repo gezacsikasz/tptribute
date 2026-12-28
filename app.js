@@ -1427,6 +1427,43 @@ function sideDrawer() {
   };
 }
 
+// ---------- testers' notes: an idea or a bug, written down the moment it happens ----------
+// Each note is kept in the writer's own player document (players/{uid}.feedback), so no new database rules are needed.
+// The host's TV lists them all and can download them as one text file.
+function fbWhere() { const g = st.game, d = st.players[st.uid] || {}, pl = g && g.players && g.players.find(p => p.id === st.uid);
+  if (st.phase === 'lobby' || !g) return 'lobby'; if (st.phase === 'qual') return 'qualification';
+  if (g.live) return 'live auction'; if (pl && (g.battles || []).some(b => b.pid === st.uid)) return 'battle';
+  if (pl && pl.dest) return 'at sea'; return (pl ? E.P[pl.port].name + ' · ' : '') + (d.step || 'in port'); }
+function fbOpen() {
+  let el = $('fbBox'); if (!el) { el = document.createElement('div'); el.id = 'fbBox'; document.body.appendChild(el); }
+  const mine = ((st.players[st.uid] || {}).feedback || []);
+  el.hidden = false;
+  el.innerHTML = `<div class="fbcard"><h2 style="margin:0">An idea, or something odd?</h2><div class="small muted it">Written straight away is best. It is saved with the game for the host, together with where you are: <b>${esc(fbWhere())}</b>${st.game ? `, ${esc(monthName(st.game.month))}` : ''}.</div>
+    <textarea id="fbText" rows="5" maxlength="2000" placeholder="What happened, or what would make it better?"></textarea>
+    <div class="row" style="gap:8px"><button id="fbCancel" class="grow">Cancel</button><button id="fbSend" class="dark grow">Save note</button></div>
+    ${mine.length ? `<div class="small muted" style="margin-top:8px">Your notes so far: ${mine.length}. Latest: "${esc(mine[mine.length - 1].text.slice(0, 80))}${mine[mine.length - 1].text.length > 80 ? '…' : ''}"</div>` : ''}</div>`;
+  $('fbText').focus();
+  $('fbCancel').onclick = () => { el.hidden = true; };
+  $('fbSend').onclick = () => { const text = $('fbText').value.trim(); if (!text) return; const cur = (st.players[st.uid] || {}).feedback || [];
+    writeMine({ feedback: [...cur, { at: Date.now(), m: st.game ? st.game.month : null, where: fbWhere(), view: st.view, text }].slice(-200) }).then(ok => { if (ok !== false) { el.hidden = true; toast('Saved. Thank you!'); } }); };
+}
+function fbAll() { return Object.entries(st.players).flatMap(([id, p]) => ((p && p.feedback) || []).map(f => ({ ...f, who: (p && p.name) || 'Someone' }))).sort((a, b) => a.at - b.at); }
+function fbDownload() {
+  const all = fbAll(), room = (window.tpRoom && window.tpRoom()) || 'prototype', d = new Date();
+  const txt = `# Taipan! testers' notes\n\nGame ${room}, downloaded ${d.toISOString().slice(0, 16).replace('T', ' ')} UTC. ${all.length} notes.\n\n` + all.map(f => `- **${f.who}** · ${new Date(f.at).toISOString().slice(0, 16).replace('T', ' ')} · ${f.m != null ? monthName(f.m) + ' · ' : ''}${f.where}${f.view === 'tv' ? ' (TV)' : ''}\n  ${f.text.replace(/\n/g, '\n  ')}`).join('\n') + '\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/markdown' })); a.download = `taipan-notes-${room}-${d.toISOString().slice(0, 10)}.md`; document.body.appendChild(a); a.click(); a.remove();
+}
+function feedbackUi() {
+  let b = $('fbBtn'); if (!b) { b = document.createElement('button'); b.id = 'fbBtn'; b.textContent = 'Note'; b.title = 'Write down an idea or a bug'; b.onclick = fbOpen; document.body.appendChild(b); }
+  b.hidden = !st.uid || !(st.view === 'phone' || st.view === 'tv'); b.classList.toggle('ontv', st.view === 'tv');
+  const side = $('side'); if (!side || !st.isOwner) return;
+  let c = $('fbPanel'); if (!c) { c = document.createElement('details'); c.id = 'fbPanel'; c.className = 'card small'; side.appendChild(c); }
+  const all = fbAll(), h = `<summary><b>Testers' notes (${all.length})</b></summary>${all.slice(-5).reverse().map(f => `<div style="margin-top:4px"><b>${esc(f.who)}</b> <span class="muted">${esc(f.where)}</span><br>${esc(f.text.slice(0, 140))}${f.text.length > 140 ? '…' : ''}</div>`).join('') || '<div class="muted it">None yet. Players write them with the Note button.</div>'}
+    <button id="fbDl" style="margin-top:6px;width:100%" ${all.length ? '' : 'disabled'}>Download all as a text file</button>`;
+  if (c._h !== h) { const open = c.open; c.innerHTML = h; c._h = h; c.open = open; $('fbDl').onclick = fbDownload; }
+}
+{ const r0 = render; render = function () { r0(); try { feedbackUi(); } catch (e) { console.error(e); } }; }
+
 applyTvz();
 boot();
 }
